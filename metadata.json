@@ -1,0 +1,6 @@
+{
+  "name": "NurseFlow",
+  "description": "AI-powered nursing duty management system for rosters, shift exchanges, leave, overtime, and reconciliation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

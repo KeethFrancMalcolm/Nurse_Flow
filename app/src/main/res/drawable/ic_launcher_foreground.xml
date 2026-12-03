@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Primary overlapping shift continuity shape in Seafoam Teal (scaled inside 66dp safe zone) -->
+    <path
+        android:fillColor="#BCECE7"
+        android:pathData="M39.1,32.0 L53.2,32.0 A7.1,7.1 0 0,1 60.3,39.1 L60.3,46.2 L54.8,46.2 A10.2,10.2 0 0,0 44.6,56.4 L44.6,58.7 L39.1,58.7 A7.1,7.1 0 0,1 32.0,51.6 L32.0,39.1 A7.1,7.1 0 0,1 39.1,32.0 Z" />
+    <!-- Secondary overlapping continuity shape in Crisp White -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54.8,49.3 L68.9,49.3 A7.1,7.1 0 0,1 76.0,56.4 L76.0,68.9 A7.1,7.1 0 0,1 68.9,76.0 L54.8,76.0 A7.1,7.1 0 0,1 47.7,68.9 L47.7,56.4 A7.1,7.1 0 0,1 54.8,49.3 Z" />
+</vector>

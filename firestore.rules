@@ -1,0 +1,975 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED PRIMITIVES ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email is string &&
+             request.auth.token.email.lower() == 'kfmalcolm2@gmail.com' &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+             (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isSupervisor() {
+      return isAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'SUPERVISOR'
+      );
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isBoundedStringList(lst, maxSize) {
+      return lst is list && lst.size() <= maxSize && (lst.size() == 0 || lst[0] is string);
+    }
+
+    function isValidRole(role) {
+      return role in ['ADMINISTRATOR', 'SUPERVISOR', 'NURSE'];
+    }
+
+    function isValidShiftType(shiftType) {
+      return shiftType in [
+        'MORNING', 'EVENING', 'NIGHT', 'FULL_DAY',
+        'PUBLIC_HOLIDAY', 'ANNUAL_LEAVE', 'CASUAL_LEAVE',
+        'SICK_LEAVE', 'LIEU_LEAVE', 'OTHER_LEAVE', 'DAY_OFF', 'CHANGED_DUTY'
+      ];
+    }
+
+    // --- ENTITY VALIDATION BLUEPRINTS ---
+
+    function isValidAdminGrant(data) {
+      return data.keys().hasAll(['userId', 'grantedBy', 'createdAt']) &&
+             data.keys().hasOnly(['userId', 'grantedBy', 'createdAt']) &&
+             isValidId(data.userId) &&
+             isValidId(data.grantedBy) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidUserProfile(d) {
+      return d.keys().hasAll([
+               'userId', 'displayName', 'email', 'role', 'departmentId',
+               'departmentName', 'employeeCode', 'title', 'createdAt', 'updatedAt'
+             ]) &&
+             d.keys().size() <= 68 &&
+             isValidId(d.userId) &&
+             isBoundedString(d.displayName, 1, 100) &&
+             isBoundedString(d.email, 3, 150) &&
+             isValidRole(d.role) &&
+             d.departmentId is string && d.departmentId.size() <= 128 &&
+             d.departmentName is string && d.departmentName.size() <= 100 &&
+             d.employeeCode is string && d.employeeCode.size() <= 40 &&
+             d.title is string && d.title.size() <= 80 &&
+             d.get('operatingMode', 'PERSONAL') in ['PERSONAL', 'CONNECTED_HOSPITAL'] &&
+             d.get('rosterCycleType', 'CALENDAR_MONTH') in ['CALENDAR_MONTH', 'FIXED_START_DAY', 'CUSTOM_RANGE', 'AUTO_DETECT'] &&
+             d.get('rosterCycleStartDay', 1) is int && d.get('rosterCycleStartDay', 1) >= 1 && d.get('rosterCycleStartDay', 1) <= 28 &&
+             d.get('schemaVersion', 1) is int && d.get('schemaVersion', 1) >= 1 && d.get('schemaVersion', 1) <= 20 &&
+             d.get('onboardingCompleted', false) is bool &&
+             d.get('hapticsEnabled', true) is bool &&
+             d.get('autoBackupEnabled', false) is bool &&
+             d.get('deletionRequested', false) is bool &&
+             d.get('customColorPaletteJson', '') is string && d.get('customColorPaletteJson', '').size() <= 1024 &&
+             d.get('lastSelectedOvertimeDeptId', '') is string &&
+             d.get('lastSelectedOvertimeDeptName', '') is string &&
+             isValidTimestamp(d.createdAt) &&
+             isValidTimestamp(d.updatedAt);
+    }
+
+    function isValidStaffDirectory(data) {
+      return data.keys().hasAll([
+               'staffUid', 'displayName', 'employeeCode', 'role',
+               'departmentId', 'departmentName', 'title', 'active',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'staffUid', 'displayName', 'employeeCode', 'role',
+               'departmentId', 'departmentName', 'title', 'active',
+               'createdAt', 'updatedAt'
+             ]) &&
+             isBoundedString(data.staffUid, 1, 128) &&
+             isBoundedString(data.displayName, 1, 100) &&
+             isBoundedString(data.employeeCode, 0, 40) &&
+             isValidRole(data.role) &&
+             isBoundedString(data.departmentId, 0, 128) &&
+             isBoundedString(data.departmentName, 0, 100) &&
+             isBoundedString(data.title, 0, 80) &&
+             data.active is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDepartment(data) {
+      return data.keys().hasAll([
+               'name', 'code', 'supervisorId', 'minRestHoursBetweenShifts',
+               'maxWeeklyHours', 'maxConsecutiveNightShifts', 'active',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'name', 'code', 'supervisorId', 'minRestHoursBetweenShifts',
+               'maxWeeklyHours', 'maxConsecutiveNightShifts', 'rosterCycleType',
+               'rosterCycleStartDay', 'active', 'createdAt', 'updatedAt'
+             ]) &&
+             isBoundedString(data.name, 2, 100) &&
+             isBoundedString(data.code, 1, 20) &&
+             isBoundedString(data.supervisorId, 0, 128) &&
+             data.minRestHoursBetweenShifts is int && data.minRestHoursBetweenShifts >= 4 && data.minRestHoursBetweenShifts <= 48 &&
+             data.maxWeeklyHours is int && data.maxWeeklyHours >= 12 && data.maxWeeklyHours <= 84 &&
+             data.maxConsecutiveNightShifts is int && data.maxConsecutiveNightShifts >= 1 && data.maxConsecutiveNightShifts <= 14 &&
+             (!('rosterCycleType' in data) || data.rosterCycleType in ['CALENDAR_MONTH', 'FIXED_START_DAY', 'CUSTOM_RANGE', 'AUTO_DETECT']) &&
+             (!('rosterCycleStartDay' in data) || (data.rosterCycleStartDay is int && data.rosterCycleStartDay >= 1 && data.rosterCycleStartDay <= 28)) &&
+             data.active is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidShiftDictionary(data) {
+      return data.keys().hasAll([
+               'code', 'label', 'category', 'startTime', 'endTime',
+               'durationHours', 'active', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'code', 'label', 'category', 'startTime', 'endTime',
+               'durationHours', 'crossesMidnight', 'allowMultiplePerDay',
+               'colorHex', 'ownerUid', 'active', 'createdAt', 'updatedAt'
+             ]) &&
+             isBoundedString(data.code, 1, 20) &&
+             isBoundedString(data.label, 1, 80) &&
+             isValidShiftType(data.category) &&
+             isBoundedString(data.startTime, 0, 10) &&
+             isBoundedString(data.endTime, 0, 10) &&
+             data.durationHours is number && data.durationHours >= 0 && data.durationHours <= 24 &&
+             (!('crossesMidnight' in data) || data.crossesMidnight is bool) &&
+             (!('allowMultiplePerDay' in data) || data.allowMultiplePerDay is bool) &&
+             (!('colorHex' in data) || isBoundedString(data.colorHex, 0, 16)) &&
+             (!('ownerUid' in data) || isBoundedString(data.ownerUid, 0, 128)) &&
+             data.active is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidRoster(data) {
+      return data.keys().hasAll([
+               'departmentId', 'departmentName', 'monthKey', 'title', 'status',
+               'sourceFileName', 'sourceMimeType', 'aiConfidenceAvg',
+               'uploadedByUid', 'entryCount', 'warningCount', 'reviewerUids',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'departmentId', 'departmentName', 'monthKey', 'periodStartDate',
+               'periodEndDate', 'periodDetectionReason', 'isPersonalRoster',
+               'title', 'status', 'sourceFileName', 'sourceMimeType',
+               'aiConfidenceAvg', 'uploadedByUid', 'publishedByUid', 'entryCount',
+               'warningCount', 'reviewerUids', 'createdAt', 'updatedAt'
+             ]) &&
+             isBoundedString(data.departmentId, 1, 128) &&
+             isBoundedString(data.departmentName, 1, 100) &&
+             isBoundedString(data.monthKey, 7, 10) &&
+             (!('periodStartDate' in data) || isBoundedString(data.periodStartDate, 0, 12)) &&
+             (!('periodEndDate' in data) || isBoundedString(data.periodEndDate, 0, 12)) &&
+             (!('periodDetectionReason' in data) || isBoundedString(data.periodDetectionReason, 0, 300)) &&
+             (!('isPersonalRoster' in data) || data.isPersonalRoster is bool) &&
+             isBoundedString(data.title, 2, 160) &&
+             data.status in ['DRAFT', 'EXTRACTED', 'PUBLISHED', 'ARCHIVED'] &&
+             isBoundedString(data.sourceFileName, 0, 200) &&
+             isBoundedString(data.sourceMimeType, 0, 100) &&
+             data.aiConfidenceAvg is number && data.aiConfidenceAvg >= 0 && data.aiConfidenceAvg <= 1 &&
+             isValidId(data.uploadedByUid) &&
+             (!('publishedByUid' in data) || isBoundedString(data.publishedByUid, 0, 128)) &&
+             data.entryCount is int && data.entryCount >= 0 && data.entryCount <= 5000 &&
+             data.warningCount is int && data.warningCount >= 0 && data.warningCount <= 5000 &&
+             isBoundedStringList(data.reviewerUids, 30) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDutyEntry(data) {
+      return data.keys().hasAll([
+               'rosterId', 'nurseId', 'nurseName', 'departmentId', 'departmentName',
+               'date', 'monthKey', 'shiftCode', 'shiftType', 'startTime', 'endTime',
+               'durationHours', 'confirmationStatus', 'originalShiftCode',
+               'originalShiftType', 'originalStartTime', 'originalEndTime',
+               'originalRosterRef', 'extractionConfidence', 'sourceCellHint',
+               'notes', 'changeHistoryCount', 'lastChangedSummary', 'published',
+               'uploadedByUid', 'reviewerUids', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'rosterId', 'nurseId', 'nurseName', 'departmentId', 'departmentName',
+               'date', 'monthKey', 'shiftCode', 'shiftType', 'combinedShiftCodes',
+               'dayStatus', 'customLeaveCode', 'customColorHex', 'startTime', 'endTime',
+               'durationHours', 'confirmationStatus', 'actualDutyStatus', 'isPersonalEdit',
+               'deleted', 'originalShiftCode', 'originalShiftType', 'originalStartTime',
+               'originalEndTime', 'originalRosterRef', 'extractionConfidence',
+               'sourceCellHint', 'notes', 'changeHistoryCount', 'lastChangedSummary',
+               'published', 'uploadedByUid', 'reviewerUids', 'createdAt', 'updatedAt'
+             ]) &&
+             isBoundedString(data.rosterId, 1, 128) &&
+             isBoundedString(data.nurseId, 1, 128) &&
+             isBoundedString(data.nurseName, 1, 100) &&
+             isBoundedString(data.departmentId, 1, 128) &&
+             isBoundedString(data.departmentName, 1, 100) &&
+             isBoundedString(data.date, 8, 12) &&
+             isBoundedString(data.monthKey, 7, 10) &&
+             isBoundedString(data.shiftCode, 1, 24) &&
+             isValidShiftType(data.shiftType) &&
+             (!('combinedShiftCodes' in data) || isBoundedStringList(data.combinedShiftCodes, 8)) &&
+             (!('dayStatus' in data) || data.dayStatus in ['WORKING', 'DAY_OFF', 'PUBLIC_HOLIDAY']) &&
+             (!('customLeaveCode' in data) || isBoundedString(data.customLeaveCode, 0, 20)) &&
+             (!('customColorHex' in data) || isBoundedString(data.customColorHex, 0, 16)) &&
+             isBoundedString(data.startTime, 0, 10) &&
+             isBoundedString(data.endTime, 0, 10) &&
+             data.durationHours is number && data.durationHours >= 0 && data.durationHours <= 24 &&
+             data.confirmationStatus in ['PUBLISHED', 'CONFIRMED', 'PENDING_CHANGE', 'CHANGED'] &&
+             (!('actualDutyStatus' in data) || data.actualDutyStatus in ['PLANNED', 'COMPLETED', 'PENDING_APPROVAL']) &&
+             (!('isPersonalEdit' in data) || data.isPersonalEdit is bool) &&
+             (!('deleted' in data) || data.deleted is bool) &&
+             isBoundedString(data.originalShiftCode, 1, 24) &&
+             isValidShiftType(data.originalShiftType) &&
+             isBoundedString(data.originalStartTime, 0, 10) &&
+             isBoundedString(data.originalEndTime, 0, 10) &&
+             isBoundedString(data.originalRosterRef, 0, 200) &&
+             data.extractionConfidence is number && data.extractionConfidence >= 0 && data.extractionConfidence <= 1 &&
+             isBoundedString(data.sourceCellHint, 0, 160) &&
+             isBoundedString(data.notes, 0, 500) &&
+             data.changeHistoryCount is int && data.changeHistoryCount >= 0 && data.changeHistoryCount <= 500 &&
+             isBoundedString(data.lastChangedSummary, 0, 300) &&
+             data.published is bool &&
+             isValidId(data.uploadedByUid) &&
+             isBoundedStringList(data.reviewerUids, 30) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidShiftExchange(data) {
+      return data.keys().hasAll([
+               'requesterId', 'requesterName', 'targetNurseId', 'targetNurseName',
+               'departmentId', 'departmentName', 'originalDutyId', 'originalDate',
+               'originalShiftType', 'originalShiftLabel', 'proposedDate',
+               'proposedShiftType', 'proposedShiftLabel', 'reason', 'status',
+               'peerDecisionNote', 'supervisorNote', 'supervisorUid',
+               'adminNote', 'adminUid', 'participantUids', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'requesterId', 'requesterName', 'targetNurseId', 'targetNurseName',
+               'departmentId', 'departmentName', 'originalDutyId', 'originalDate',
+               'originalShiftType', 'originalShiftLabel', 'proposedDate',
+               'proposedShiftType', 'proposedShiftLabel', 'reason', 'status',
+               'peerDecisionNote', 'supervisorNote', 'supervisorUid',
+               'adminNote', 'adminUid', 'participantUids', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.requesterId) &&
+             isBoundedString(data.requesterName, 1, 100) &&
+             isBoundedString(data.targetNurseId, 0, 128) &&
+             isBoundedString(data.targetNurseName, 0, 100) &&
+             isBoundedString(data.departmentId, 1, 128) &&
+             isBoundedString(data.departmentName, 1, 100) &&
+             isBoundedString(data.originalDutyId, 1, 128) &&
+             isBoundedString(data.originalDate, 8, 12) &&
+             isValidShiftType(data.originalShiftType) &&
+             isBoundedString(data.originalShiftLabel, 1, 60) &&
+             isBoundedString(data.proposedDate, 8, 12) &&
+             isValidShiftType(data.proposedShiftType) &&
+             isBoundedString(data.proposedShiftLabel, 1, 60) &&
+             isBoundedString(data.reason, 3, 500) &&
+             data.status in ['PENDING_PEER', 'PENDING_SUPERVISOR', 'PENDING_ADMIN', 'APPROVED', 'REJECTED', 'CANCELLED'] &&
+             isBoundedString(data.peerDecisionNote, 0, 300) &&
+             isBoundedString(data.supervisorNote, 0, 300) &&
+             isBoundedString(data.supervisorUid, 0, 128) &&
+             isBoundedString(data.adminNote, 0, 300) &&
+             isBoundedString(data.adminUid, 0, 128) &&
+             isBoundedStringList(data.participantUids, 30) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidOvertimeRecord(data) {
+      return data.keys().hasAll([
+               'nurseId', 'nurseName', 'departmentId', 'departmentName',
+               'date', 'monthKey', 'startTime', 'endTime', 'durationHours',
+               'reason', 'supportingNotes', 'attachmentName', 'status',
+               'approvingSupervisorUid', 'approvingSupervisorName',
+               'adminDecisionNote', 'overlapWarning', 'participantUids',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'nurseId', 'nurseName', 'departmentId', 'departmentName',
+               'date', 'monthKey', 'startTime', 'endTime', 'durationHours',
+               'reason', 'supportingNotes', 'attachmentName', 'status',
+               'approvingSupervisorUid', 'approvingSupervisorName',
+               'adminDecisionNote', 'overlapWarning', 'deleted', 'participantUids',
+               'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.nurseId) &&
+             isBoundedString(data.nurseName, 1, 100) &&
+             isBoundedString(data.departmentId, 1, 128) &&
+             isBoundedString(data.departmentName, 1, 100) &&
+             isBoundedString(data.date, 8, 12) &&
+             isBoundedString(data.monthKey, 7, 10) &&
+             isBoundedString(data.startTime, 4, 10) &&
+             isBoundedString(data.endTime, 4, 10) &&
+             data.durationHours is number && data.durationHours > 0 && data.durationHours <= 24 &&
+             isBoundedString(data.reason, 3, 500) &&
+             isBoundedString(data.supportingNotes, 0, 500) &&
+             isBoundedString(data.attachmentName, 0, 200) &&
+             data.status in ['PENDING', 'VERIFIED_BY_SUPERVISOR', 'APPROVED', 'REJECTED'] &&
+             isBoundedString(data.approvingSupervisorUid, 0, 128) &&
+             isBoundedString(data.approvingSupervisorName, 0, 100) &&
+             isBoundedString(data.adminDecisionNote, 0, 300) &&
+             isBoundedString(data.overlapWarning, 0, 300) &&
+             isBoundedStringList(data.participantUids, 30) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidLeaveCategory(data) {
+      return data.keys().hasAll([
+               'code', 'name', 'defaultAnnualAllocation', 'requiresApproval',
+               'paidLeave', 'colorHex', 'active', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'code', 'name', 'defaultAnnualAllocation', 'requiresApproval',
+               'paidLeave', 'colorHex', 'active', 'createdAt', 'updatedAt'
+             ]) &&
+             isBoundedString(data.code, 1, 20) &&
+             isBoundedString(data.name, 2, 80) &&
+             data.defaultAnnualAllocation is number && data.defaultAnnualAllocation >= 0 && data.defaultAnnualAllocation <= 365 &&
+             data.requiresApproval is bool &&
+             data.paidLeave is bool &&
+             isBoundedString(data.colorHex, 4, 12) &&
+             data.active is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidLeaveBalance(data) {
+      return data.keys().hasAll([
+               'nurseId', 'nurseName', 'departmentId', 'categoryCode', 'categoryName',
+               'year', 'openingBalance', 'earned', 'used', 'adjustments',
+               'remainingBalance', 'reviewerUids', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'nurseId', 'nurseName', 'departmentId', 'categoryCode', 'categoryName',
+               'year', 'openingBalance', 'earned', 'used', 'adjustments',
+               'remainingBalance', 'reviewerUids', 'createdAt', 'updatedAt'
+             ]) &&
+             isBoundedString(data.nurseId, 1, 128) &&
+             isBoundedString(data.nurseName, 1, 100) &&
+             isBoundedString(data.departmentId, 1, 128) &&
+             isBoundedString(data.categoryCode, 1, 20) &&
+             isBoundedString(data.categoryName, 1, 80) &&
+             data.year is int && data.year >= 2020 && data.year <= 2100 &&
+             data.openingBalance is number && data.openingBalance >= 0 && data.openingBalance <= 365 &&
+             data.earned is number && data.earned >= 0 && data.earned <= 365 &&
+             data.used is number && data.used >= 0 && data.used <= 365 &&
+             data.adjustments is number && data.adjustments >= -365 && data.adjustments <= 365 &&
+             data.remainingBalance is number && data.remainingBalance >= -365 && data.remainingBalance <= 365 &&
+             isBoundedStringList(data.reviewerUids, 30) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidLeaveRequest(data) {
+      return data.keys().hasAll([
+               'nurseId', 'nurseName', 'departmentId', 'departmentName',
+               'categoryCode', 'categoryName', 'startDate', 'endDate',
+               'daysRequested', 'reason', 'status', 'supervisorNote',
+               'adminNote', 'participantUids', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'nurseId', 'nurseName', 'departmentId', 'departmentName',
+               'categoryCode', 'categoryName', 'startDate', 'endDate',
+               'daysRequested', 'reason', 'status', 'supervisorNote',
+               'adminNote', 'participantUids', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.nurseId) &&
+             isBoundedString(data.nurseName, 1, 100) &&
+             isBoundedString(data.departmentId, 1, 128) &&
+             isBoundedString(data.departmentName, 1, 100) &&
+             isBoundedString(data.categoryCode, 1, 20) &&
+             isBoundedString(data.categoryName, 1, 80) &&
+             isBoundedString(data.startDate, 8, 12) &&
+             isBoundedString(data.endDate, 8, 12) &&
+             data.daysRequested is number && data.daysRequested > 0 && data.daysRequested <= 180 &&
+             isBoundedString(data.reason, 3, 500) &&
+             data.status in ['PENDING', 'SUPERVISOR_VERIFIED', 'APPROVED', 'REJECTED', 'CANCELLED'] &&
+             isBoundedString(data.supervisorNote, 0, 300) &&
+             isBoundedString(data.adminNote, 0, 300) &&
+             isBoundedStringList(data.participantUids, 30) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidReconciliation(data) {
+      return data.keys().hasAll([
+               'nurseId', 'nurseName', 'departmentId', 'departmentName',
+               'monthKey', 'status', 'discrepancies', 'nurseSummaryNote',
+               'adminReviewNote', 'participantUids', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'nurseId', 'nurseName', 'departmentId', 'departmentName',
+               'monthKey', 'status', 'discrepancies', 'nurseSummaryNote',
+               'adminReviewNote', 'participantUids', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.nurseId) &&
+             isBoundedString(data.nurseName, 1, 100) &&
+             isBoundedString(data.departmentId, 1, 128) &&
+             isBoundedString(data.departmentName, 1, 100) &&
+             isBoundedString(data.monthKey, 7, 10) &&
+             data.status in ['OPEN', 'SUBMITTED', 'CHANGES_REQUESTED', 'APPROVED'] &&
+             data.discrepancies is list && data.discrepancies.size() <= 31 &&
+             (data.discrepancies.size() == 0 || data.discrepancies[0] is map) &&
+             isBoundedString(data.nurseSummaryNote, 0, 600) &&
+             isBoundedString(data.adminReviewNote, 0, 600) &&
+             isBoundedStringList(data.participantUids, 30) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+               'recipientUid', 'title', 'body', 'category',
+               'relatedEntityId', 'readFlag', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'recipientUid', 'title', 'body', 'category',
+               'relatedEntityId', 'readFlag', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.recipientUid) &&
+             isBoundedString(data.title, 1, 140) &&
+             isBoundedString(data.body, 1, 500) &&
+             data.category in ['ROSTER_PUBLISHED', 'UPCOMING_DUTY', 'SHIFT_EXCHANGE', 'OVERTIME', 'LEAVE', 'RECONCILIATION'] &&
+             isBoundedString(data.relatedEntityId, 0, 128) &&
+             data.readFlag is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+               'actorUid', 'actorName', 'actorRole', 'action',
+               'entityType', 'entityId', 'previousState', 'newState',
+               'summary', 'adminUids', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'actorUid', 'actorName', 'actorRole', 'action',
+               'entityType', 'entityId', 'previousState', 'newState',
+               'summary', 'adminUids', 'createdAt'
+             ]) &&
+             isValidId(data.actorUid) &&
+             isBoundedString(data.actorName, 1, 100) &&
+             isValidRole(data.actorRole) &&
+             isBoundedString(data.action, 2, 80) &&
+             isBoundedString(data.entityType, 2, 60) &&
+             isBoundedString(data.entityId, 1, 128) &&
+             isBoundedString(data.previousState, 0, 400) &&
+             isBoundedString(data.newState, 0, 400) &&
+             isBoundedString(data.summary, 2, 500) &&
+             isBoundedStringList(data.adminUids, 30) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidSupportConfig(data) {
+      return data.keys().hasAll([
+               'supportWhatsAppNumber', 'supportEmail', 'buyMeACoffeeUrl',
+               'appWebsiteUrl', 'privacyPolicyUrl', 'termsUrl',
+               'updatedByUid', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'supportWhatsAppNumber', 'supportEmail', 'buyMeACoffeeUrl',
+               'appWebsiteUrl', 'privacyPolicyUrl', 'termsUrl',
+               'updatedByUid', 'updatedAt'
+             ]) &&
+             isBoundedString(data.supportWhatsAppNumber, 0, 30) &&
+             isBoundedString(data.supportEmail, 0, 150) &&
+             isBoundedString(data.buyMeACoffeeUrl, 0, 300) &&
+             isBoundedString(data.appWebsiteUrl, 0, 300) &&
+             isBoundedString(data.privacyPolicyUrl, 0, 300) &&
+             isBoundedString(data.termsUrl, 0, 300) &&
+             isValidId(data.updatedByUid) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSupportFeedback(data) {
+      return data.keys().hasAll([
+               'userId', 'userName', 'category', 'message',
+               'screenshotHint', 'channel', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'userName', 'category', 'message',
+               'screenshotHint', 'channel', 'createdAt'
+             ]) &&
+             isValidId(data.userId) &&
+             isBoundedString(data.userName, 1, 100) &&
+             data.category in ['FEATURE_REQUEST', 'BUG_REPORT', 'DESIGN_SUGGESTION', 'GENERAL_FEEDBACK'] &&
+             isBoundedString(data.message, 3, 2000) &&
+             isBoundedString(data.screenshotHint, 0, 300) &&
+             data.channel in ['IN_APP', 'WHATSAPP', 'EMAIL'] &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // --- COLLECTION RULES ---
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create, update, delete: if isValidId(adminId) &&
+                                       (isBootstrappedAdmin() || isAdmin()) &&
+                                       (request.method == 'delete' || (isValidAdminGrant(incoming()) && incoming().userId == adminId));
+    }
+
+    match /users/{userId} {
+      // PII-protected: only owner or admin can read user documents containing email/mobile/reg#
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+
+      allow create: if isValidId(userId) &&
+                       isSignedIn() &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == userId &&
+                       (
+                         isAdmin() ||
+                         (
+                           isOwner(userId) &&
+                           (
+                             (isBootstrappedAdmin() && incoming().role == 'ADMINISTRATOR') ||
+                             incoming().role == 'NURSE'
+                           )
+                         )
+                       );
+
+      allow update: if isValidId(userId) &&
+                       isSignedIn() &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isAdmin() ||
+                         (
+                           isOwner(userId) &&
+                           incoming().role == existing().role &&
+                           incoming().get('orgMembershipRole', '') == existing().get('orgMembershipRole', '') &&
+                           incoming().get('joinedOrgId', '') == existing().get('joinedOrgId', '') &&
+                           // Lock hospital-verified employment fields while in Connected Hospital mode
+                           (
+                             existing().get('operatingMode', 'PERSONAL') == 'PERSONAL' ||
+                             (
+                               incoming().employeeCode == existing().employeeCode &&
+                               incoming().departmentId == existing().departmentId &&
+                               incoming().departmentName == existing().departmentName &&
+                               incoming().get('nursingGrade', '') == existing().get('nursingGrade', '') &&
+                               incoming().get('employmentStatus', 'Active') == existing().get('employmentStatus', 'Active')
+                             )
+                           )
+                         )
+                       ) &&
+                       isValidUserProfile(incoming());
+
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /custom_shifts/{shiftId} {
+        allow read, write: if isValidId(shiftId) && (isOwner(userId) || isAdmin());
+      }
+      match /custom_leaves/{leaveId} {
+        allow read, write: if isValidId(leaveId) && (isOwner(userId) || isAdmin());
+      }
+      match /duty_days/{dateKey} {
+        allow read, write: if isValidId(dateKey) && (isOwner(userId) || isAdmin());
+      }
+      match /custom_departments/{deptId} {
+        allow read, write: if isValidId(deptId) && (isOwner(userId) || isAdmin());
+      }
+      match /backup_manifests/{snapshotId} {
+        allow read, write: if isValidId(snapshotId) && (isOwner(userId) || isAdmin());
+      }
+      match /backups/{snapshotId} {
+        allow read, write: if isValidId(snapshotId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    match /staff_directory/{staffId} {
+      allow get: if isValidId(staffId) && isSignedIn();
+      allow list: if isSignedIn() && (isBootstrappedAdmin() || resource.data.active == true);
+
+      allow create: if isValidId(staffId) &&
+                       isSignedIn() &&
+                       isValidStaffDirectory(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (
+                           isOwner(staffId) &&
+                           incoming().staffUid == request.auth.uid &&
+                           (
+                             (isBootstrappedAdmin() && incoming().role == 'ADMINISTRATOR') ||
+                             incoming().role == 'NURSE'
+                           )
+                         )
+                       );
+
+      allow update: if isValidId(staffId) &&
+                       isSignedIn() &&
+                       isValidStaffDirectory(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isAdmin() ||
+                         (
+                           isOwner(staffId) &&
+                           incoming().staffUid == existing().staffUid &&
+                           incoming().role == existing().role &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'title', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isValidId(staffId) && isAdmin();
+    }
+
+    match /departments/{departmentId} {
+      allow get: if isValidId(departmentId) && isSignedIn();
+      allow list: if isSignedIn() && (isBootstrappedAdmin() || resource.data.active == true);
+      allow create: if isValidId(departmentId) && isAdmin() && isValidDepartment(incoming());
+      allow update: if isValidId(departmentId) && isAdmin() && isValidDepartment(incoming()) &&
+                       incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(departmentId) && isAdmin();
+    }
+
+    match /shift_dictionaries/{codeId} {
+      allow get: if isValidId(codeId) && isSignedIn();
+      allow list: if isSignedIn() && (isBootstrappedAdmin() || resource.data.active == true);
+      allow create: if isValidId(codeId) &&
+                       isSignedIn() &&
+                       isValidShiftDictionary(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (incoming().get('ownerUid', '') == request.auth.uid)
+                       );
+      allow update: if isValidId(codeId) &&
+                       isSignedIn() &&
+                       isValidShiftDictionary(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isAdmin() ||
+                         (
+                           existing().get('ownerUid', '') == request.auth.uid &&
+                           incoming().get('ownerUid', '') == request.auth.uid
+                         )
+                       );
+      allow delete: if isValidId(codeId) &&
+                       (isAdmin() || (isSignedIn() && existing().get('ownerUid', '') == request.auth.uid));
+    }
+
+    match /rosters/{rosterId} {
+      allow get: if isValidId(rosterId) && isSignedIn() &&
+                    (isAdmin() || existing().status == 'PUBLISHED' || existing().uploadedByUid == request.auth.uid || request.auth.uid in existing().reviewerUids);
+      allow list: if isSignedIn() &&
+                     (isBootstrappedAdmin() || resource.data.status == 'PUBLISHED' || resource.data.uploadedByUid == request.auth.uid || request.auth.uid in resource.data.reviewerUids);
+      allow create: if isValidId(rosterId) &&
+                       isSignedIn() &&
+                       isValidRoster(incoming()) &&
+                       incoming().uploadedByUid == request.auth.uid &&
+                       (isAdmin() || incoming().get('isPersonalRoster', false) == true);
+      allow update: if isValidId(rosterId) &&
+                       isSignedIn() &&
+                       isValidRoster(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().uploadedByUid == existing().uploadedByUid &&
+                       (isAdmin() || (existing().get('isPersonalRoster', false) == true && existing().uploadedByUid == request.auth.uid));
+      allow delete: if isValidId(rosterId) && isAdmin();
+    }
+
+    match /duty_entries/{entryId} {
+      allow get: if isValidId(entryId) && isSignedIn() &&
+                    (isAdmin() || existing().nurseId == request.auth.uid || existing().published == true || request.auth.uid in existing().reviewerUids);
+      allow list: if isSignedIn() &&
+                     (isBootstrappedAdmin() || resource.data.nurseId == request.auth.uid || resource.data.published == true || request.auth.uid in resource.data.reviewerUids);
+      allow create: if isValidId(entryId) &&
+                       isSignedIn() &&
+                       isValidDutyEntry(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (incoming().nurseId == request.auth.uid && incoming().uploadedByUid == request.auth.uid)
+                       );
+      allow update: if isValidId(entryId) &&
+                       isSignedIn() &&
+                       isValidDutyEntry(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().originalShiftCode == existing().originalShiftCode &&
+                       incoming().originalShiftType == existing().originalShiftType &&
+                       incoming().originalStartTime == existing().originalStartTime &&
+                       incoming().originalEndTime == existing().originalEndTime &&
+                       incoming().originalRosterRef == existing().originalRosterRef &&
+                       (
+                         isAdmin() ||
+                         (
+                           existing().nurseId == request.auth.uid &&
+                           incoming().nurseId == existing().nurseId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'date', 'monthKey', 'shiftCode', 'shiftType', 'combinedShiftCodes',
+                             'dayStatus', 'customLeaveCode', 'customColorHex', 'startTime', 'endTime',
+                             'durationHours', 'confirmationStatus', 'actualDutyStatus', 'isPersonalEdit',
+                             'deleted', 'notes', 'changeHistoryCount', 'lastChangedSummary', 'updatedAt'
+                           ])
+                         )
+                       );
+      allow delete: if isValidId(entryId) &&
+                       (
+                         isAdmin() ||
+                         (
+                           isSignedIn() &&
+                           existing().nurseId == request.auth.uid &&
+                           existing().uploadedByUid == request.auth.uid &&
+                           existing().get('isPersonalEdit', false) == true
+                         )
+                       );
+    }
+
+    match /shift_exchanges/{exchangeId} {
+      allow get: if isValidId(exchangeId) && isSignedIn() &&
+                    (isAdmin() || request.auth.uid in existing().participantUids);
+      allow list: if isSignedIn() &&
+                     (isBootstrappedAdmin() || request.auth.uid in resource.data.participantUids);
+
+      allow create: if isValidId(exchangeId) &&
+                       isSignedIn() &&
+                       isValidShiftExchange(incoming()) &&
+                       (isAdmin() || incoming().requesterId == request.auth.uid) &&
+                       incoming().requesterId in incoming().participantUids &&
+                       incoming().status in ['PENDING_PEER', 'PENDING_SUPERVISOR'];
+
+      allow update: if isValidId(exchangeId) &&
+                       isSignedIn() &&
+                       isValidShiftExchange(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().requesterId == existing().requesterId &&
+                       incoming().originalDutyId == existing().originalDutyId &&
+                       !(existing().status in ['APPROVED', 'REJECTED', 'CANCELLED']) &&
+                       (
+                         isAdmin() ||
+                         (
+                           existing().status == 'PENDING_PEER' &&
+                           existing().targetNurseId == request.auth.uid &&
+                           incoming().status in ['PENDING_SUPERVISOR', 'REJECTED'] &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'peerDecisionNote', 'updatedAt'])
+                         ) ||
+                         (
+                           isSupervisor() &&
+                           existing().status == 'PENDING_SUPERVISOR' &&
+                           request.auth.uid in existing().participantUids &&
+                           incoming().status in ['PENDING_ADMIN', 'REJECTED'] &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'supervisorNote', 'supervisorUid', 'updatedAt'])
+                         ) ||
+                         (
+                           existing().requesterId == request.auth.uid &&
+                           incoming().status == 'CANCELLED' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isValidId(exchangeId) && isAdmin();
+    }
+
+    match /overtime_records/{overtimeId} {
+      allow get: if isValidId(overtimeId) && isSignedIn() &&
+                    (isAdmin() || request.auth.uid in existing().participantUids);
+      allow list: if isSignedIn() &&
+                     (isBootstrappedAdmin() || request.auth.uid in resource.data.participantUids);
+
+      allow create: if isValidId(overtimeId) &&
+                       isSignedIn() &&
+                       isValidOvertimeRecord(incoming()) &&
+                       (isAdmin() || incoming().nurseId == request.auth.uid) &&
+                       incoming().nurseId in incoming().participantUids &&
+                       incoming().status == 'PENDING';
+
+      allow update: if isValidId(overtimeId) &&
+                       isSignedIn() &&
+                       isValidOvertimeRecord(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().nurseId == existing().nurseId &&
+                       !(existing().status in ['APPROVED', 'REJECTED']) &&
+                       (
+                         isAdmin() ||
+                         (
+                           isSupervisor() &&
+                           existing().status == 'PENDING' &&
+                           request.auth.uid in existing().participantUids &&
+                           incoming().status in ['VERIFIED_BY_SUPERVISOR', 'REJECTED'] &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvingSupervisorUid', 'approvingSupervisorName', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isValidId(overtimeId) && isAdmin();
+    }
+
+    match /leave_categories/{categoryId} {
+      allow get: if isValidId(categoryId) && isSignedIn();
+      allow list: if isSignedIn() && (isBootstrappedAdmin() || resource.data.active == true);
+      allow create: if isValidId(categoryId) && isAdmin() && isValidLeaveCategory(incoming());
+      allow update: if isValidId(categoryId) && isAdmin() && isValidLeaveCategory(incoming()) &&
+                       incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(categoryId) && isAdmin();
+    }
+
+    match /leave_balances/{balanceId} {
+      allow get: if isValidId(balanceId) && isSignedIn() &&
+                    (isAdmin() || existing().nurseId == request.auth.uid || request.auth.uid in existing().reviewerUids);
+      allow list: if isSignedIn() &&
+                     (isBootstrappedAdmin() || resource.data.nurseId == request.auth.uid || request.auth.uid in resource.data.reviewerUids);
+      allow create: if isValidId(balanceId) && isAdmin() && isValidLeaveBalance(incoming());
+      allow update: if isValidId(balanceId) && isAdmin() && isValidLeaveBalance(incoming()) &&
+                       incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(balanceId) && isAdmin();
+    }
+
+    match /leave_requests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() &&
+                    (isAdmin() || request.auth.uid in existing().participantUids);
+      allow list: if isSignedIn() &&
+                     (isBootstrappedAdmin() || request.auth.uid in resource.data.participantUids);
+
+      allow create: if isValidId(requestId) &&
+                       isSignedIn() &&
+                       isValidLeaveRequest(incoming()) &&
+                       (isAdmin() || incoming().nurseId == request.auth.uid) &&
+                       incoming().nurseId in incoming().participantUids &&
+                       incoming().status == 'PENDING';
+
+      allow update: if isValidId(requestId) &&
+                       isSignedIn() &&
+                       isValidLeaveRequest(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().nurseId == existing().nurseId &&
+                       !(existing().status in ['APPROVED', 'REJECTED', 'CANCELLED']) &&
+                       (
+                         isAdmin() ||
+                         (
+                           isSupervisor() &&
+                           existing().status == 'PENDING' &&
+                           request.auth.uid in existing().participantUids &&
+                           incoming().status in ['SUPERVISOR_VERIFIED', 'REJECTED'] &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'supervisorNote', 'updatedAt'])
+                         ) ||
+                         (
+                           existing().nurseId == request.auth.uid &&
+                           incoming().status == 'CANCELLED' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    match /reconciliations/{recId} {
+      allow get: if isValidId(recId) && isSignedIn() &&
+                    (isAdmin() || request.auth.uid in existing().participantUids);
+      allow list: if isSignedIn() &&
+                     (isBootstrappedAdmin() || request.auth.uid in resource.data.participantUids);
+
+      allow create: if isValidId(recId) &&
+                       isSignedIn() &&
+                       isValidReconciliation(incoming()) &&
+                       (isAdmin() || incoming().nurseId == request.auth.uid) &&
+                       incoming().nurseId in incoming().participantUids &&
+                       incoming().status in ['OPEN', 'SUBMITTED'];
+
+      allow update: if isValidId(recId) &&
+                       isSignedIn() &&
+                       isValidReconciliation(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().nurseId == existing().nurseId &&
+                       existing().status != 'APPROVED' &&
+                       (
+                         isAdmin() ||
+                         (
+                           existing().nurseId == request.auth.uid &&
+                           incoming().status in ['OPEN', 'SUBMITTED'] &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['discrepancies', 'nurseSummaryNote', 'status', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isValidId(recId) && isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() &&
+                    (isAdmin() || existing().recipientUid == request.auth.uid);
+      allow list: if isSignedIn() &&
+                     (isBootstrappedAdmin() || resource.data.recipientUid == request.auth.uid);
+
+      allow create: if isValidId(notificationId) && isSignedIn() && isValidNotification(incoming());
+      allow update: if isValidId(notificationId) &&
+                       isSignedIn() &&
+                       isValidNotification(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().recipientUid == existing().recipientUid &&
+                       (
+                         isAdmin() ||
+                         (
+                           existing().recipientUid == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['readFlag', 'updatedAt'])
+                         )
+                       );
+      allow delete: if isValidId(notificationId) && isAdmin();
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isSignedIn() &&
+                     (isBootstrappedAdmin() || request.auth.uid in resource.data.adminUids);
+      allow create: if isValidId(logId) &&
+                       isSignedIn() &&
+                       isValidAuditLog(incoming()) &&
+                       incoming().actorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    match /app_config/{configId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isValidId(configId) && isAdmin() && isValidSupportConfig(incoming());
+      allow delete: if isValidId(configId) && isAdmin();
+    }
+
+    match /support_feedback/{feedbackId} {
+      allow get: if isValidId(feedbackId) && isSignedIn() &&
+                    (isAdmin() || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() &&
+                     (isBootstrappedAdmin() || resource.data.userId == request.auth.uid);
+      allow create: if isValidId(feedbackId) && isSignedIn() &&
+                       isValidSupportFeedback(incoming()) &&
+                       incoming().userId == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}
