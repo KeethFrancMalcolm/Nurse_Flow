@@ -30,8 +30,10 @@ service cloud.firestore {
 
     function isBootstrappedAdmin() {
       return isSignedIn() &&
+             ('email' in request.auth.token) &&
              request.auth.token.email is string &&
              request.auth.token.email.lower() == 'kfmalcolm2@gmail.com' &&
+             ('email_verified' in request.auth.token) &&
              request.auth.token.email_verified == true;
     }
 
@@ -601,22 +603,28 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && isAdmin();
 
       match /custom_shifts/{shiftId} {
-        allow read, write: if isValidId(shiftId) && (isOwner(userId) || isAdmin());
+        allow get, create, update, delete: if isValidId(shiftId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
       }
       match /custom_leaves/{leaveId} {
-        allow read, write: if isValidId(leaveId) && (isOwner(userId) || isAdmin());
+        allow get, create, update, delete: if isValidId(leaveId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
       }
       match /duty_days/{dateKey} {
-        allow read, write: if isValidId(dateKey) && (isOwner(userId) || isAdmin());
+        allow get, create, update, delete: if isValidId(dateKey) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
       }
       match /custom_departments/{deptId} {
-        allow read, write: if isValidId(deptId) && (isOwner(userId) || isAdmin());
+        allow get, create, update, delete: if isValidId(deptId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
       }
       match /backup_manifests/{snapshotId} {
-        allow read, write: if isValidId(snapshotId) && (isOwner(userId) || isAdmin());
+        allow get, create, update, delete: if isValidId(snapshotId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
       }
       match /backups/{snapshotId} {
-        allow read, write: if isValidId(snapshotId) && (isOwner(userId) || isAdmin());
+        allow get, create, update, delete: if isValidId(snapshotId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
       }
     }
 
@@ -718,8 +726,12 @@ service cloud.firestore {
                        isSignedIn() &&
                        isValidDutyEntry(incoming()) &&
                        (
-                         isAdmin() ||
-                         (incoming().nurseId == request.auth.uid && incoming().uploadedByUid == request.auth.uid)
+                         (
+                           incoming().nurseId == request.auth.uid &&
+                           incoming().uploadedByUid == request.auth.uid &&
+                           incoming().published == false
+                         ) ||
+                         isAdmin()
                        );
       allow update: if isValidId(entryId) &&
                        isSignedIn() &&

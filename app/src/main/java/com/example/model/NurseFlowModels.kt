@@ -8,6 +8,7 @@ import com.example.ui.theme.parseHexColor
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.ServerTimestamp
 import org.json.JSONObject
 
@@ -403,6 +404,8 @@ data class MonthlyRoster(
     val periodStartDate: String = "",
     val periodEndDate: String = "",
     val periodDetectionReason: String = "",
+    @get:PropertyName("isPersonalRoster")
+    @PropertyName("isPersonalRoster")
     val isPersonalRoster: Boolean = false,
     val title: String = "",
     val status: String = RosterStatus.DRAFT.name,
@@ -442,6 +445,8 @@ data class DutyEntry(
     val durationHours: Double = 0.0,
     val confirmationStatus: String = ConfirmationStatus.PUBLISHED.name,
     val actualDutyStatus: String = ActualDutyStatus.PLANNED.name,
+    @get:PropertyName("isPersonalEdit")
+    @PropertyName("isPersonalEdit")
     val isPersonalEdit: Boolean = false,
     val deleted: Boolean = false,
     val originalShiftCode: String = "",

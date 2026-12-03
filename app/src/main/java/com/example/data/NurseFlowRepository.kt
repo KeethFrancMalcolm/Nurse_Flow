@@ -839,7 +839,7 @@ class NurseFlowRepository(
                         "notes" to item.notes.take(450),
                         "changeHistoryCount" to 0L,
                         "lastChangedSummary" to "",
-                        "published" to publishImmediately,
+                        "published" to (publishImmediately && !isPersonalRoster),
                         "uploadedByUid" to uid,
                         "reviewerUids" to (reviewerUids + nurseUid).distinct().take(28),
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -1839,20 +1839,31 @@ class NurseFlowRepository(
         val uid = auth.currentUser?.uid ?: actor.userId
         if (uid.isBlank()) return
         val logId = "log_${UUID.randomUUID().toString().take(12)}"
-        db.collection("audit_logs").document(logId).set(
-            mapOf(
-                "actorUid" to uid,
-                "actorName" to actor.displayName.ifBlank { "Staff" },
-                "actorRole" to actor.roleEnum.name,
-                "action" to action.take(75),
-                "entityType" to entityType.take(55),
-                "entityId" to entityId.take(120),
-                "previousState" to previousState.take(380),
-                "newState" to newState.take(380),
-                "summary" to summary.take(480),
-                "adminUids" to listOf(uid),
-                "createdAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val safeAction = action.trim().take(75).let { if (it.length >= 2) it else "ACTION" }
+        val safeEntityType = entityType.trim().take(55).let { if (it.length >= 2) it else "record" }
+        val safeEntityId = entityId.trim().take(120).ifBlank { uid.take(120) }
+        val safeSummary = summary.trim().take(480).let { if (it.length >= 2) it else "Updated" }
+        try {
+            db.collection("audit_logs").document(logId).set(
+                mapOf(
+                    "actorUid" to uid,
+                    "actorName" to actor.displayName.trim().ifBlank { "Staff" }.take(95),
+                    "actorRole" to actor.roleEnum.name,
+                    "action" to safeAction,
+                    "entityType" to safeEntityType,
+                    "entityId" to safeEntityId,
+                    "previousState" to previousState.take(380),
+                    "newState" to newState.take(380),
+                    "summary" to safeSummary,
+                    "adminUids" to listOf(uid),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Non-fatal: primary mutation already succeeded; log cleanly against audit_logs without failing caller
+            handleFirestoreError(e, OperationType.CREATE, "audit_logs/$logId")
+        }
     }
 }

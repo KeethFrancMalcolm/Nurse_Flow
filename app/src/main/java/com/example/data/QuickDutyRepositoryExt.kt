@@ -33,35 +33,47 @@ suspend fun NurseFlowRepository.createQuickDuty(
     val dutyId = "duty_${UUID.randomUUID().toString().take(12)}"
     return try {
         val uid = requireUserId()
-        val monthKey = date.take(7)
-        val nurseName = actor.preferredName.ifBlank { actor.displayName }.ifBlank { "Nurse" }
+        val safeDate = date.trim().take(12)
+        val monthKey = safeDate.take(7)
+        val nurseName = actor.preferredName.ifBlank { actor.displayName }.ifBlank { "Nurse" }.take(95)
+        val safeDeptId = department.id.ifBlank { actor.departmentId.ifBlank { "std_other" } }.take(128)
+        val safeDeptName = department.name.ifBlank {
+            actor.departmentName.ifBlank {
+                if (actor.operatingModeEnum == OperatingMode.PERSONAL) "Personal" else "Unit"
+            }
+        }.take(100)
+        val safeShiftCode = shiftCode.trim().ifBlank { "M" }.take(22)
+        val safeStartTime = startTime.trim().take(10)
+        val safeEndTime = endTime.trim().take(10)
+        val safeHours = durationHours.coerceIn(0.0, 24.0)
         val payload = mapOf(
             "rosterId" to "personal_quick_$monthKey",
             "nurseId" to uid,
-            "nurseName" to nurseName.take(95),
-            "departmentId" to department.id.ifBlank { actor.departmentId.ifBlank { "std_other" } },
-            "departmentName" to department.name.ifBlank { actor.departmentName.ifBlank { if (actor.operatingModeEnum == OperatingMode.PERSONAL) "Personal" else "Unit" } },
-            "date" to date,
+            "nurseName" to nurseName,
+            "departmentId" to safeDeptId,
+            "departmentName" to safeDeptName,
+            "date" to safeDate,
             "monthKey" to monthKey,
-            "shiftCode" to shiftCode.take(18),
+            "shiftCode" to safeShiftCode,
             "shiftType" to shiftType.name,
-            "startTime" to startTime.take(8),
-            "endTime" to endTime.take(8),
-            "durationHours" to durationHours.coerceIn(0.0, 24.0),
+            "startTime" to safeStartTime,
+            "endTime" to safeEndTime,
+            "durationHours" to safeHours,
             "confirmationStatus" to ConfirmationStatus.CONFIRMED.name,
             "actualDutyStatus" to actualStatus.name,
             "isPersonalEdit" to true,
-            "originalShiftCode" to shiftCode.take(18),
+            "deleted" to false,
+            "originalShiftCode" to safeShiftCode,
             "originalShiftType" to shiftType.name,
-            "originalStartTime" to startTime.take(8),
-            "originalEndTime" to endTime.take(8),
+            "originalStartTime" to safeStartTime,
+            "originalEndTime" to safeEndTime,
             "originalRosterRef" to sourceLabel.take(180),
             "extractionConfidence" to 1.0,
             "sourceCellHint" to sourceLabel.take(140),
             "notes" to notes.take(450),
             "changeHistoryCount" to 0L,
             "lastChangedSummary" to "",
-            "published" to (actor.operatingModeEnum == OperatingMode.PERSONAL),
+            "published" to false,
             "uploadedByUid" to uid,
             "reviewerUids" to listOf(uid),
             "createdAt" to FieldValue.serverTimestamp(),
@@ -74,33 +86,33 @@ suspend fun NurseFlowRepository.createQuickDuty(
             entityType = "duty_entries",
             entityId = dutyId,
             previousState = "NONE",
-            newState = "$date ${shiftType.displayLabel} ($shiftCode)",
-            summary = "Added $date ${shiftType.displayLabel} via $sourceLabel"
+            newState = "$safeDate ${shiftType.displayLabel} ($safeShiftCode)",
+            summary = "Added $safeDate ${shiftType.displayLabel} via $sourceLabel"
         )
         val created = DutyEntry(
             id = dutyId,
             rosterId = "personal_quick_$monthKey",
             nurseId = uid,
             nurseName = nurseName,
-            departmentId = department.id.ifBlank { actor.departmentId.ifBlank { "std_other" } },
-            departmentName = department.name.ifBlank { actor.departmentName.ifBlank { if (actor.operatingModeEnum == OperatingMode.PERSONAL) "Personal" else "Unit" } },
-            date = date,
+            departmentId = safeDeptId,
+            departmentName = safeDeptName,
+            date = safeDate,
             monthKey = monthKey,
-            shiftCode = shiftCode,
+            shiftCode = safeShiftCode,
             shiftType = shiftType.name,
-            startTime = startTime,
-            endTime = endTime,
-            durationHours = durationHours,
+            startTime = safeStartTime,
+            endTime = safeEndTime,
+            durationHours = safeHours,
             confirmationStatus = ConfirmationStatus.CONFIRMED.name,
             actualDutyStatus = actualStatus.name,
             isPersonalEdit = true,
-            originalShiftCode = shiftCode,
+            originalShiftCode = safeShiftCode,
             originalShiftType = shiftType.name,
-            originalStartTime = startTime,
-            originalEndTime = endTime,
+            originalStartTime = safeStartTime,
+            originalEndTime = safeEndTime,
             originalRosterRef = sourceLabel,
             notes = notes,
-            published = actor.operatingModeEnum == OperatingMode.PERSONAL,
+            published = false,
             uploadedByUid = uid,
             reviewerUids = listOf(uid)
         )
@@ -145,17 +157,21 @@ suspend fun NurseFlowRepository.applyQuickDutyChange(
         }.take(280)
 
         // CRITICAL: Never mutate originalShiftCode, originalShiftType, originalStartTime, originalEndTime, or originalRosterRef!
+        val safeNewShiftCode = newShiftCode.trim().ifBlank { duty.shiftCode.ifBlank { "M" } }.take(22)
+        val safeNewDate = newDate.trim().take(12)
+        val safeNewStart = newStartTime.trim().take(10)
+        val safeNewEnd = newEndTime.trim().take(10)
         val updates = mutableMapOf<String, Any>(
-            "date" to newDate,
-            "monthKey" to newDate.take(7),
-            "shiftCode" to newShiftCode.take(18),
+            "date" to safeNewDate,
+            "monthKey" to safeNewDate.take(7),
+            "shiftCode" to safeNewShiftCode,
             "shiftType" to newShiftType.name,
-            "startTime" to newStartTime.take(8),
-            "endTime" to newEndTime.take(8),
+            "startTime" to safeNewStart,
+            "endTime" to safeNewEnd,
             "durationHours" to newDurationHours.coerceIn(0.0, 24.0),
             "confirmationStatus" to confirmStatus.name,
             "actualDutyStatus" to actualStatus.name,
-            "changeHistoryCount" to (duty.changeHistoryCount + 1L),
+            "changeHistoryCount" to (duty.changeHistoryCount + 1L).coerceAtMost(500L),
             "lastChangedSummary" to summary,
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -168,22 +184,28 @@ suspend fun NurseFlowRepository.applyQuickDutyChange(
         if (requiresApproval) {
             val exchangeId = "ex_${UUID.randomUUID().toString().take(12)}"
             val participants = listOfNotNull(uid, supervisorUid.takeIf { it.isNotBlank() }).distinct()
+            val trimmedReason = reason.trim()
+            val safeReason = when {
+                trimmedReason.length >= 3 -> trimmedReason.take(480)
+                trimmedReason.isNotEmpty() -> "Quick duty change: $trimmedReason".take(480)
+                else -> "Quick calendar duty change"
+            }
             db.collection("shift_exchanges").document(exchangeId).set(
                 mapOf(
                     "requesterId" to uid,
-                    "requesterName" to actor.displayName.ifBlank { duty.nurseName },
+                    "requesterName" to actor.displayName.ifBlank { duty.nurseName }.ifBlank { "Nurse" }.take(95),
                     "targetNurseId" to "",
                     "targetNurseName" to "",
-                    "departmentId" to duty.departmentId,
-                    "departmentName" to duty.departmentName,
+                    "departmentId" to duty.departmentId.ifBlank { "std_other" }.take(128),
+                    "departmentName" to duty.departmentName.ifBlank { "Unit" }.take(100),
                     "originalDutyId" to duty.id,
                     "originalDate" to duty.date,
                     "originalShiftType" to duty.shiftType,
-                    "originalShiftLabel" to "${duty.shiftTypeEnum.displayLabel} (${duty.startTime}-${duty.endTime})",
-                    "proposedDate" to newDate,
+                    "originalShiftLabel" to "${duty.shiftTypeEnum.displayLabel} (${duty.startTime}-${duty.endTime})".take(60),
+                    "proposedDate" to safeNewDate,
                     "proposedShiftType" to newShiftType.name,
-                    "proposedShiftLabel" to "${newShiftType.displayLabel} ($newStartTime-$newEndTime)",
-                    "reason" to reason.trim().ifBlank { "Quick calendar duty change" }.take(480),
+                    "proposedShiftLabel" to "${newShiftType.displayLabel} ($safeNewStart-$safeNewEnd)".take(60),
+                    "reason" to safeReason,
                     "status" to ExchangeStatus.PENDING_SUPERVISOR.name,
                     "peerDecisionNote" to "",
                     "supervisorNote" to "",
@@ -231,13 +253,13 @@ suspend fun NurseFlowRepository.updateDutyNoteOrStatus(
 ): Result<UndoableDutyAction> {
     return try {
         requireUserId()
-        val summary = "Marked ${duty.date} ${duty.shiftCode} as ${actualStatus.label}"
+        val summary = "Marked ${duty.date} ${duty.shiftCode} as ${actualStatus.label}".take(280)
         db.collection("duty_entries").document(duty.id).update(
             mapOf(
                 "notes" to notes.trim().take(480),
                 "actualDutyStatus" to actualStatus.name,
                 "confirmationStatus" to ConfirmationStatus.CONFIRMED.name,
-                "changeHistoryCount" to (duty.changeHistoryCount + 1L),
+                "changeHistoryCount" to (duty.changeHistoryCount + 1L).coerceAtMost(500L),
                 "lastChangedSummary" to summary,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -273,15 +295,26 @@ suspend fun NurseFlowRepository.deletePlannedPersonalDuty(
     actor: UserProfile
 ): Result<UndoableDutyAction> {
     return try {
-        requireUserId()
-        db.collection("duty_entries").document(duty.id).delete().await()
+        val uid = requireUserId()
+        val canHardDelete = duty.isPersonalEdit && duty.nurseId == uid && duty.uploadedByUid == uid
+        if (canHardDelete) {
+            db.collection("duty_entries").document(duty.id).delete().await()
+        } else {
+            db.collection("duty_entries").document(duty.id).update(
+                mapOf(
+                    "deleted" to true,
+                    "lastChangedSummary" to "Removed planned duty ${duty.date} (${duty.shiftCode})".take(280),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
         logAudit(
             actor = actor,
             action = "QUICK_DUTY_REMOVED",
             entityType = "duty_entries",
             entityId = duty.id,
             previousState = "${duty.date} ${duty.shiftCode}",
-            newState = "DELETED",
+            newState = if (canHardDelete) "DELETED" else "SOFT_DELETED",
             summary = "Removed planned duty ${duty.date} (${duty.shiftCode})"
         )
         Result.success(
@@ -307,8 +340,10 @@ suspend fun NurseFlowRepository.undoQuickDutyAction(
 ): Result<Unit> {
     return try {
         val uid = requireUserId()
-        when (action.operation) {
-            QuickDutyOperation.ADD, QuickDutyOperation.DUPLICATE -> {
+        when {
+            action.operation == QuickDutyOperation.ADD ||
+                action.operation == QuickDutyOperation.DUPLICATE ||
+                (action.operation == QuickDutyOperation.PAINT && action.previousDuty == null && action.createdDutyId != null) -> {
                 val createdId = action.createdDutyId ?: action.affectedDutyId
                 db.collection("duty_entries").document(createdId).delete().await()
                 logAudit(
@@ -321,37 +356,46 @@ suspend fun NurseFlowRepository.undoQuickDutyAction(
                     summary = "Undid quick duty addition: ${action.summary}"
                 )
             }
-            QuickDutyOperation.REMOVE -> {
+            action.operation == QuickDutyOperation.REMOVE ||
+                (action.operation == QuickDutyOperation.ERASE && action.previousDuty != null && action.previousDuty.isPersonalEdit && action.previousDuty.uploadedByUid == uid) -> {
                 val prev = action.previousDuty
                 if (prev != null) {
+                    val safeName = prev.nurseName.ifBlank { actor.preferredName }.ifBlank { actor.displayName }.ifBlank { "Nurse" }.take(95)
+                    val safeShift = prev.shiftCode.ifBlank { "M" }.take(22)
+                    val safeOrigShift = prev.originalShiftCode.ifBlank { safeShift }.take(22)
                     db.collection("duty_entries").document(prev.id).set(
                         mapOf(
-                            "rosterId" to prev.rosterId.ifBlank { "personal_quick_${prev.monthKey}" },
+                            "rosterId" to prev.rosterId.ifBlank { "personal_quick_${prev.monthKey}" }.take(128),
                             "nurseId" to uid,
-                            "nurseName" to prev.nurseName.ifBlank { actor.displayName },
-                            "departmentId" to prev.departmentId.ifBlank { "std_other" },
-                            "departmentName" to prev.departmentName.ifBlank { if (actor.operatingModeEnum == OperatingMode.PERSONAL) "Personal" else "Unit" },
+                            "nurseName" to safeName,
+                            "departmentId" to prev.departmentId.ifBlank { "std_other" }.take(128),
+                            "departmentName" to prev.departmentName.ifBlank { if (actor.operatingModeEnum == OperatingMode.PERSONAL) "Personal" else "Unit" }.take(100),
                             "date" to prev.date,
                             "monthKey" to prev.monthKey,
-                            "shiftCode" to prev.shiftCode,
+                            "shiftCode" to safeShift,
                             "shiftType" to prev.shiftType,
-                            "startTime" to prev.startTime,
-                            "endTime" to prev.endTime,
-                            "durationHours" to prev.durationHours,
+                            "combinedShiftCodes" to prev.combinedShiftCodes.take(8),
+                            "dayStatus" to prev.dayStatus,
+                            "customLeaveCode" to prev.customLeaveCode.take(20),
+                            "customColorHex" to prev.customColorHex.take(16),
+                            "startTime" to prev.startTime.take(10),
+                            "endTime" to prev.endTime.take(10),
+                            "durationHours" to prev.durationHours.coerceIn(0.0, 24.0),
                             "confirmationStatus" to prev.confirmationStatus,
                             "actualDutyStatus" to prev.actualDutyStatus,
                             "isPersonalEdit" to true,
-                            "originalShiftCode" to prev.originalShiftCode.ifBlank { prev.shiftCode },
+                            "deleted" to false,
+                            "originalShiftCode" to safeOrigShift,
                             "originalShiftType" to prev.originalShiftType.ifBlank { prev.shiftType },
-                            "originalStartTime" to prev.originalStartTime,
-                            "originalEndTime" to prev.originalEndTime,
-                            "originalRosterRef" to prev.originalRosterRef,
+                            "originalStartTime" to prev.originalStartTime.take(10),
+                            "originalEndTime" to prev.originalEndTime.take(10),
+                            "originalRosterRef" to prev.originalRosterRef.take(190),
                             "extractionConfidence" to 1.0,
-                            "sourceCellHint" to prev.sourceCellHint,
-                            "notes" to prev.notes,
-                            "changeHistoryCount" to (prev.changeHistoryCount + 1L),
+                            "sourceCellHint" to prev.sourceCellHint.take(150),
+                            "notes" to prev.notes.take(480),
+                            "changeHistoryCount" to (prev.changeHistoryCount + 1L).coerceAtMost(500L),
                             "lastChangedSummary" to "Restored via Undo",
-                            "published" to prev.published,
+                            "published" to false,
                             "uploadedByUid" to uid,
                             "reviewerUids" to listOf(uid),
                             "createdAt" to FieldValue.serverTimestamp(),
@@ -364,28 +408,34 @@ suspend fun NurseFlowRepository.undoQuickDutyAction(
                         entityType = "duty_entries",
                         entityId = prev.id,
                         previousState = "DELETED",
-                        newState = "${prev.date} ${prev.shiftCode}",
-                        summary = "Restored removed duty via Undo: ${prev.date} ${prev.shiftCode}"
+                        newState = "${prev.date} $safeShift",
+                        summary = "Restored removed duty via Undo: ${prev.date} $safeShift"
                     )
                 }
             }
             else -> {
                 val prev = action.previousDuty
                 if (prev != null) {
+                    val safeShift = prev.shiftCode.ifBlank { "M" }.take(22)
                     db.collection("duty_entries").document(prev.id).update(
                         mapOf(
                             "date" to prev.date,
                             "monthKey" to prev.monthKey,
-                            "shiftCode" to prev.shiftCode,
+                            "shiftCode" to safeShift,
                             "shiftType" to prev.shiftType,
-                            "startTime" to prev.startTime,
-                            "endTime" to prev.endTime,
-                            "durationHours" to prev.durationHours,
+                            "combinedShiftCodes" to prev.combinedShiftCodes.take(8),
+                            "dayStatus" to prev.dayStatus,
+                            "customLeaveCode" to prev.customLeaveCode.take(20),
+                            "customColorHex" to prev.customColorHex.take(16),
+                            "startTime" to prev.startTime.take(10),
+                            "endTime" to prev.endTime.take(10),
+                            "durationHours" to prev.durationHours.coerceIn(0.0, 24.0),
                             "confirmationStatus" to prev.confirmationStatus,
                             "actualDutyStatus" to prev.actualDutyStatus,
-                            "notes" to prev.notes,
-                            "changeHistoryCount" to (prev.changeHistoryCount + 2L),
-                            "lastChangedSummary" to "Reverted via Undo to ${prev.date} ${prev.shiftCode}",
+                            "deleted" to false,
+                            "notes" to prev.notes.take(480),
+                            "changeHistoryCount" to (prev.changeHistoryCount + 1L).coerceAtMost(500L),
+                            "lastChangedSummary" to "Reverted via Undo to ${prev.date} $safeShift".take(280),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     ).await()
@@ -395,7 +445,7 @@ suspend fun NurseFlowRepository.undoQuickDutyAction(
                         entityType = "duty_entries",
                         entityId = prev.id,
                         previousState = action.summary,
-                        newState = "${prev.date} ${prev.shiftCode}",
+                        newState = "${prev.date} $safeShift",
                         summary = "Undid duty change (history preserved): ${action.summary}"
                     )
                 }
@@ -420,7 +470,7 @@ suspend fun NurseFlowRepository.paintDateCell(
 ): Result<UndoableDutyAction> {
     val uid = requireUserId()
     val cleanBrush = brushCode.trim().uppercase()
-    val primaryExisting = existingDutiesOnDate.firstOrNull { !it.deleted }
+    val primaryExisting = existingDutiesOnDate.firstOrNull { !it.deleted && it.nurseId == uid }
     val nurseName = actor.preferredName.ifBlank { actor.displayName }.ifBlank { "Nurse" }
     val monthKey = date.take(7)
     val deptId = actor.departmentId.ifBlank { "std_other" }
@@ -479,40 +529,50 @@ suspend fun NurseFlowRepository.paintDateCell(
             newHours = newShiftType.defaultHours
         }
 
+        val safeShiftCode = newShiftCode.ifBlank { "M" }.take(22)
+        val safeCombined = newCombined.take(8)
+        val safeLeaveCode = newLeaveCode.take(20)
+        val safeColorHex = newColorHex.take(16)
+        val safeStart = newStart.take(10)
+        val safeEnd = newEnd.take(10)
+        val safeHours = newHours.coerceIn(0.0, 24.0)
+        val safeDeptId = deptId.take(128)
+        val safeDeptName = deptName.take(100)
+
         if (primaryExisting == null) {
             val dutyId = "duty_${UUID.randomUUID().toString().take(12)}"
             val payload = mapOf(
                 "rosterId" to "personal_paint_$monthKey",
                 "nurseId" to uid,
                 "nurseName" to nurseName.take(95),
-                "departmentId" to deptId,
-                "departmentName" to deptName,
+                "departmentId" to safeDeptId,
+                "departmentName" to safeDeptName,
                 "date" to date,
                 "monthKey" to monthKey,
-                "shiftCode" to newShiftCode.take(22),
+                "shiftCode" to safeShiftCode,
                 "shiftType" to newShiftType.name,
-                "combinedShiftCodes" to newCombined,
+                "combinedShiftCodes" to safeCombined,
                 "dayStatus" to newDayStatus.name,
-                "customLeaveCode" to newLeaveCode,
-                "customColorHex" to newColorHex,
-                "startTime" to newStart,
-                "endTime" to newEnd,
-                "durationHours" to newHours,
+                "customLeaveCode" to safeLeaveCode,
+                "customColorHex" to safeColorHex,
+                "startTime" to safeStart,
+                "endTime" to safeEnd,
+                "durationHours" to safeHours,
                 "confirmationStatus" to ConfirmationStatus.CONFIRMED.name,
                 "actualDutyStatus" to ActualDutyStatus.PLANNED.name,
                 "isPersonalEdit" to true,
                 "deleted" to false,
-                "originalShiftCode" to newShiftCode.take(22),
+                "originalShiftCode" to safeShiftCode,
                 "originalShiftType" to newShiftType.name,
-                "originalStartTime" to newStart,
-                "originalEndTime" to newEnd,
+                "originalStartTime" to safeStart,
+                "originalEndTime" to safeEnd,
                 "originalRosterRef" to "Paint Mode",
                 "extractionConfidence" to 1.0,
                 "sourceCellHint" to "Paint Mode",
-                "notes" to if (customLeave != null) customLeave.name else "",
+                "notes" to (if (customLeave != null) customLeave.name else "").take(480),
                 "changeHistoryCount" to 0L,
                 "lastChangedSummary" to "",
-                "published" to (actor.operatingModeEnum == OperatingMode.PERSONAL),
+                "published" to false,
                 "uploadedByUid" to uid,
                 "reviewerUids" to listOf(uid),
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -524,35 +584,35 @@ suspend fun NurseFlowRepository.paintDateCell(
                 rosterId = "personal_paint_$monthKey",
                 nurseId = uid,
                 nurseName = nurseName,
-                departmentId = deptId,
-                departmentName = deptName,
+                departmentId = safeDeptId,
+                departmentName = safeDeptName,
                 date = date,
                 monthKey = monthKey,
-                shiftCode = newShiftCode,
+                shiftCode = safeShiftCode,
                 shiftType = newShiftType.name,
-                combinedShiftCodes = newCombined,
+                combinedShiftCodes = safeCombined,
                 dayStatus = newDayStatus.name,
-                customLeaveCode = newLeaveCode,
-                customColorHex = newColorHex,
-                startTime = newStart,
-                endTime = newEnd,
-                durationHours = newHours,
+                customLeaveCode = safeLeaveCode,
+                customColorHex = safeColorHex,
+                startTime = safeStart,
+                endTime = safeEnd,
+                durationHours = safeHours,
                 confirmationStatus = ConfirmationStatus.CONFIRMED.name,
                 actualDutyStatus = ActualDutyStatus.PLANNED.name,
                 isPersonalEdit = true,
-                originalShiftCode = newShiftCode,
+                originalShiftCode = safeShiftCode,
                 originalShiftType = newShiftType.name,
-                originalStartTime = newStart,
-                originalEndTime = newEnd,
+                originalStartTime = safeStart,
+                originalEndTime = safeEnd,
                 originalRosterRef = "Paint Mode",
-                published = actor.operatingModeEnum == OperatingMode.PERSONAL,
+                published = false,
                 uploadedByUid = uid,
                 reviewerUids = listOf(uid)
             )
             Result.success(
                 UndoableDutyAction(
                     id = UUID.randomUUID().toString().take(8),
-                    summary = "Painted $date -> $newShiftCode",
+                    summary = "Painted $date -> $safeShiftCode",
                     operation = QuickDutyOperation.PAINT,
                     affectedDutyId = dutyId,
                     previousDuty = null,
@@ -561,42 +621,43 @@ suspend fun NurseFlowRepository.paintDateCell(
                 )
             )
         } else {
-            val summary = "$date ${primaryExisting.shiftCode} -> $newShiftCode (Paint Mode)"
+            val summary = "$date ${primaryExisting.shiftCode} -> $safeShiftCode (Paint Mode)"
+            val nextChangeCount = (primaryExisting.changeHistoryCount + 1L).coerceAtMost(500L)
             db.collection("duty_entries").document(primaryExisting.id).update(
                 mapOf(
-                    "shiftCode" to newShiftCode.take(22),
+                    "shiftCode" to safeShiftCode,
                     "shiftType" to newShiftType.name,
-                    "combinedShiftCodes" to newCombined,
+                    "combinedShiftCodes" to safeCombined,
                     "dayStatus" to newDayStatus.name,
-                    "customLeaveCode" to newLeaveCode,
-                    "customColorHex" to newColorHex,
-                    "startTime" to newStart,
-                    "endTime" to newEnd,
-                    "durationHours" to newHours,
+                    "customLeaveCode" to safeLeaveCode,
+                    "customColorHex" to safeColorHex,
+                    "startTime" to safeStart,
+                    "endTime" to safeEnd,
+                    "durationHours" to safeHours,
                     "confirmationStatus" to ConfirmationStatus.CHANGED.name,
-                    "changeHistoryCount" to (primaryExisting.changeHistoryCount + 1L),
+                    "changeHistoryCount" to nextChangeCount,
                     "lastChangedSummary" to summary.take(280),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
             val updatedEntry = primaryExisting.copy(
-                shiftCode = newShiftCode,
+                shiftCode = safeShiftCode,
                 shiftType = newShiftType.name,
-                combinedShiftCodes = newCombined,
+                combinedShiftCodes = safeCombined,
                 dayStatus = newDayStatus.name,
-                customLeaveCode = newLeaveCode,
-                customColorHex = newColorHex,
-                startTime = newStart,
-                endTime = newEnd,
-                durationHours = newHours,
+                customLeaveCode = safeLeaveCode,
+                customColorHex = safeColorHex,
+                startTime = safeStart,
+                endTime = safeEnd,
+                durationHours = safeHours,
                 confirmationStatus = ConfirmationStatus.CHANGED.name,
-                changeHistoryCount = primaryExisting.changeHistoryCount + 1L,
+                changeHistoryCount = nextChangeCount,
                 lastChangedSummary = summary
             )
             Result.success(
                 UndoableDutyAction(
                     id = UUID.randomUUID().toString().take(8),
-                    summary = "Painted $date -> $newShiftCode",
+                    summary = "Painted $date -> $safeShiftCode",
                     operation = QuickDutyOperation.PAINT,
                     affectedDutyId = primaryExisting.id,
                     previousDuty = primaryExisting,
@@ -618,8 +679,8 @@ suspend fun NurseFlowRepository.eraseDateCell(
     actor: UserProfile
 ): Result<UndoableDutyAction> {
     return try {
-        requireUserId()
-        if (duty.isPersonalEdit && duty.uploadedByUid == actor.userId) {
+        val uid = requireUserId()
+        if (duty.isPersonalEdit && duty.nurseId == uid && duty.uploadedByUid == uid) {
             db.collection("duty_entries").document(duty.id).delete().await()
         } else {
             db.collection("duty_entries").document(duty.id).update(
@@ -669,39 +730,41 @@ suspend fun NurseFlowRepository.redoQuickDutyAction(
                 }
             }
             next != null && action.createdDutyId != null -> {
+                val safeName = next.nurseName.ifBlank { actor.preferredName }.ifBlank { actor.displayName }.ifBlank { "Nurse" }.take(95)
+                val safeShift = next.shiftCode.ifBlank { "M" }.take(22)
                 db.collection("duty_entries").document(next.id).set(
                     mapOf(
-                        "rosterId" to next.rosterId.ifBlank { "personal_paint_${next.monthKey}" },
+                        "rosterId" to next.rosterId.ifBlank { "personal_paint_${next.monthKey}" }.take(128),
                         "nurseId" to uid,
-                        "nurseName" to next.nurseName.ifBlank { actor.displayName },
-                        "departmentId" to next.departmentId.ifBlank { "std_other" },
-                        "departmentName" to next.departmentName.ifBlank { "Personal" },
+                        "nurseName" to safeName,
+                        "departmentId" to next.departmentId.ifBlank { "std_other" }.take(128),
+                        "departmentName" to next.departmentName.ifBlank { "Personal" }.take(100),
                         "date" to next.date,
                         "monthKey" to next.monthKey,
-                        "shiftCode" to next.shiftCode,
+                        "shiftCode" to safeShift,
                         "shiftType" to next.shiftType,
-                        "combinedShiftCodes" to next.combinedShiftCodes,
+                        "combinedShiftCodes" to next.combinedShiftCodes.take(8),
                         "dayStatus" to next.dayStatus,
-                        "customLeaveCode" to next.customLeaveCode,
-                        "customColorHex" to next.customColorHex,
-                        "startTime" to next.startTime,
-                        "endTime" to next.endTime,
-                        "durationHours" to next.durationHours,
+                        "customLeaveCode" to next.customLeaveCode.take(20),
+                        "customColorHex" to next.customColorHex.take(16),
+                        "startTime" to next.startTime.take(10),
+                        "endTime" to next.endTime.take(10),
+                        "durationHours" to next.durationHours.coerceIn(0.0, 24.0),
                         "confirmationStatus" to next.confirmationStatus,
                         "actualDutyStatus" to next.actualDutyStatus,
                         "isPersonalEdit" to true,
                         "deleted" to false,
-                        "originalShiftCode" to next.originalShiftCode.ifBlank { next.shiftCode },
+                        "originalShiftCode" to next.originalShiftCode.ifBlank { safeShift }.take(22),
                         "originalShiftType" to next.originalShiftType.ifBlank { next.shiftType },
-                        "originalStartTime" to next.originalStartTime,
-                        "originalEndTime" to next.originalEndTime,
-                        "originalRosterRef" to next.originalRosterRef.ifBlank { "Paint Mode" },
+                        "originalStartTime" to next.originalStartTime.take(10),
+                        "originalEndTime" to next.originalEndTime.take(10),
+                        "originalRosterRef" to next.originalRosterRef.ifBlank { "Paint Mode" }.take(190),
                         "extractionConfidence" to 1.0,
                         "sourceCellHint" to "Paint Mode",
-                        "notes" to next.notes,
-                        "changeHistoryCount" to next.changeHistoryCount,
+                        "notes" to next.notes.take(480),
+                        "changeHistoryCount" to next.changeHistoryCount.coerceIn(0L, 500L),
                         "lastChangedSummary" to "Re-applied via Redo",
-                        "published" to next.published,
+                        "published" to false,
                         "uploadedByUid" to uid,
                         "reviewerUids" to listOf(uid),
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -714,15 +777,15 @@ suspend fun NurseFlowRepository.redoQuickDutyAction(
                     mapOf(
                         "date" to next.date,
                         "monthKey" to next.monthKey,
-                        "shiftCode" to next.shiftCode,
+                        "shiftCode" to next.shiftCode.ifBlank { "M" }.take(22),
                         "shiftType" to next.shiftType,
-                        "combinedShiftCodes" to next.combinedShiftCodes,
+                        "combinedShiftCodes" to next.combinedShiftCodes.take(8),
                         "dayStatus" to next.dayStatus,
-                        "customLeaveCode" to next.customLeaveCode,
-                        "customColorHex" to next.customColorHex,
-                        "startTime" to next.startTime,
-                        "endTime" to next.endTime,
-                        "durationHours" to next.durationHours,
+                        "customLeaveCode" to next.customLeaveCode.take(20),
+                        "customColorHex" to next.customColorHex.take(16),
+                        "startTime" to next.startTime.take(10),
+                        "endTime" to next.endTime.take(10),
+                        "durationHours" to next.durationHours.coerceIn(0.0, 24.0),
                         "deleted" to false,
                         "lastChangedSummary" to "Re-applied via Redo",
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -734,6 +797,7 @@ suspend fun NurseFlowRepository.redoQuickDutyAction(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.WRITE, "duty_entries/${action.affectedDutyId}")
         Result.failure(e)
     }
 }

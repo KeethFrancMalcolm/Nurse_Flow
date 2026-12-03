@@ -3,4 +3,5 @@
     <cache-path name="exported_reports" path="reports/" />
     <cache-path name="scanner_camera" path="scanner/" />
     <cache-path name="backups" path="backups/" />
+    <cache-path name="support_attachments" path="support_attachments/" />
 </paths>

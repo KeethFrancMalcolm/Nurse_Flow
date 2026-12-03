@@ -419,7 +419,7 @@ suspend fun NurseFlowRepository.restoreFromBackupJson(
                     "notes" to obj.optString("notes", ""),
                     "changeHistoryCount" to obj.optLong("changeHistoryCount", 0L),
                     "lastChangedSummary" to "Restored from snapshot",
-                    "published" to (actor.operatingModeEnum == OperatingMode.PERSONAL),
+                    "published" to false,
                     "uploadedByUid" to uid,
                     "reviewerUids" to listOf(uid),
                     "createdAt" to FieldValue.serverTimestamp(),
