@@ -19,6 +19,11 @@ on:
         required: false
         type: boolean
         default: true
+      require_auth_ready:
+        description: "Fail fast if persistent signing key or google-services.json secret is missing"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -65,6 +70,18 @@ jobs:
     name: Android Unit Tests, Lint & Debug APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      signing_mode: ${{ steps.classify.outputs.signing_mode }}
+      firebase_config_mode: ${{ steps.classify.outputs.firebase_config_mode }}
+      apk_class: ${{ steps.classify.outputs.apk_class }}
+      unit_tests_outcome: ${{ steps.unit_tests.outcome }}
+      assemble_apk_outcome: ${{ steps.assemble_apk.outcome }}
+      upload_apk_outcome: ${{ steps.upload_apk.outcome }}
+      apk_artifact_name: ${{ steps.stage_apk.outputs.artifact_name }}
+      apk_filename: ${{ steps.stage_apk.outputs.apk_filename }}
+      lint_outcome: ${{ steps.android_lint.outcome }}
+      lint_counts: ${{ steps.lint_metrics.outputs.lint_counts }}
+      upload_lint_outcome: ${{ steps.upload_lint.outcome }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -123,8 +140,7 @@ jobs:
               exit 1
             fi
             echo "signing_mode=persistent_dev_secret" >> "$GITHUB_OUTPUT"
-            echo "apk_class=auth-ready" >> "$GITHUB_OUTPUT"
-            echo "Prepared persistent development keystore from DEV_DEBUG_KEYSTORE_BASE64 secret (authentication-ready if certificate fingerprints are registered in Firebase)."
+            echo "Prepared persistent development keystore from DEV_DEBUG_KEYSTORE_BASE64 secret."
           else
             keytool -genkeypair -noprompt \
               -keystore debug.keystore \
@@ -138,8 +154,7 @@ jobs:
               -dname "CN=Android Debug Ephemeral CI,O=NurseFlow,C=US" >/dev/null 2>&1
             chmod 600 debug.keystore
             echo "signing_mode=ephemeral_ci" >> "$GITHUB_OUTPUT"
-            echo "apk_class=compile-only" >> "$GITHUB_OUTPUT"
-            echo "::warning::DEV_DEBUG_KEYSTORE_BASE64 secret is not configured. Generated an ephemeral compilation-only debug keystore; Google Sign-In requires a persistent development keystore whose SHA-1/SHA-256 fingerprints are registered in Firebase."
+            echo "::warning::DEV_DEBUG_KEYSTORE_BASE64 secret is not configured. Generated an ephemeral compilation-only debug keystore."
           fi
 
       - name: Prepare ephemeral debug keystore (pull_request — zero secrets accessed)
@@ -161,8 +176,157 @@ jobs:
             -dname "CN=Android Debug Ephemeral PR,O=NurseFlow,C=US" >/dev/null 2>&1
           chmod 600 debug.keystore
           echo "signing_mode=ephemeral_pr" >> "$GITHUB_OUTPUT"
-          echo "apk_class=compile-only" >> "$GITHUB_OUTPUT"
           echo "Generated ephemeral compilation-only debug keystore for pull_request without accessing repository secrets."
+
+      - name: Prepare Firebase google-services.json (trusted push / workflow_dispatch only)
+        id: firebase_trusted
+        if: github.event_name != 'pull_request'
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set +x
+          set -euo pipefail
+          if [ -n "${GOOGLE_SERVICES_JSON_BASE64}" ]; then
+            printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d '[:space:]' | base64 --decode > app/google-services.json
+            chmod 600 app/google-services.json
+            echo "decoded_from_secret=true" >> "$GITHUB_OUTPUT"
+            echo "firebase_config_present=true" >> "$GITHUB_OUTPUT"
+            echo "Decoded app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
+          elif [ -f "app/google-services.json" ]; then
+            echo "decoded_from_secret=false" >> "$GITHUB_OUTPUT"
+            echo "firebase_config_present=true" >> "$GITHUB_OUTPUT"
+            echo "Found existing app/google-services.json in checkout."
+          else
+            echo "decoded_from_secret=false" >> "$GITHUB_OUTPUT"
+            echo "firebase_config_present=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::GOOGLE_SERVICES_JSON_BASE64 secret is not configured and app/google-services.json is absent. Build will proceed in compilation-only mode without fabricating OAuth credentials; Google Sign-In will require GOOGLE_SERVICES_JSON_BASE64."
+          fi
+
+      - name: Verify pull_request Firebase isolation (zero secrets accessed)
+        id: firebase_pr
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          echo "decoded_from_secret=false" >> "$GITHUB_OUTPUT"
+          if [ -f "app/google-services.json" ]; then
+            echo "firebase_config_present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "firebase_config_present=false" >> "$GITHUB_OUTPUT"
+            echo "pull_request build running without repository Firebase secrets (compilation-only mode; no OAuth credentials fabricated)."
+          fi
+
+      - name: Early CI Firebase & Android configuration validation
+        id: classify
+        env:
+          SIGNING_MODE: ${{ steps.keystore_trusted.outputs.signing_mode || steps.keystore_pr.outputs.signing_mode || 'unknown' }}
+          FIREBASE_PRESENT: ${{ steps.firebase_trusted.outputs.firebase_config_present || steps.firebase_pr.outputs.firebase_config_present || 'false' }}
+          DECODED_FROM_SECRET: ${{ steps.firebase_trusted.outputs.decoded_from_secret || 'false' }}
+          REQUIRE_AUTH_READY: ${{ inputs.require_auth_ready || false }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, sys, xml.etree.ElementTree as ET
+
+          expected_app_id = "com.aistudio.nurseflow.vrktqm"
+          errors = []
+
+          # 1. Verify applicationId in app/build.gradle.kts
+          gradle_path = "app/build.gradle.kts"
+          if not os.path.isfile(gradle_path):
+              errors.append("Missing app/build.gradle.kts")
+          else:
+              gradle_txt = open(gradle_path, encoding="utf-8").read()
+              m = re.search(r'applicationId\s*=\s*"([^"]+)"', gradle_txt)
+              if not m or m.group(1) != expected_app_id:
+                  errors.append(f"app/build.gradle.kts applicationId mismatch (expected {expected_app_id})")
+
+          # 2. Verify firebase_applet_config.xml and firebase.json consistency
+          xml_path = "app/src/main/res/values/firebase_applet_config.xml"
+          db_id = ""
+          if not os.path.isfile(xml_path):
+              errors.append(f"Missing {xml_path}")
+          else:
+              tree = ET.parse(xml_path)
+              strings = {el.attrib.get("name"): (el.text or "").strip() for el in tree.getroot().findall("string")}
+              db_id = strings.get("firestore_database_id", "")
+              if not db_id:
+                  errors.append(f"{xml_path} missing non-empty firestore_database_id")
+              if not strings.get("recaptcha_site_key", ""):
+                  errors.append(f"{xml_path} missing non-empty recaptcha_site_key")
+
+          if not os.path.isfile("firebase.json"):
+              errors.append("Missing firebase.json")
+          else:
+              fb = json.load(open("firebase.json", encoding="utf-8"))
+              fs_entries = fb.get("firestore", [])
+              if isinstance(fs_entries, dict):
+                  fs_entries = [fs_entries]
+              dbs = [e.get("database", "") for e in fs_entries]
+              if db_id and db_id not in dbs:
+                  errors.append(f"firebase.json database list {dbs} does not include firestore_database_id '{db_id}'")
+
+          # 3. Validate app/google-services.json when present (never log secret values)
+          gs_path = "app/google-services.json"
+          firebase_mode = "missing_secret" if os.environ.get("EVENT_NAME") != "pull_request" else "pr_no_secrets"
+          if os.path.isfile(gs_path):
+              try:
+                  gs = json.load(open(gs_path, encoding="utf-8"))
+              except Exception as exc:
+                  errors.append(f"app/google-services.json is not valid JSON: {exc}")
+                  gs = None
+              if isinstance(gs, dict):
+                  proj_id = (gs.get("project_info") or {}).get("project_id", "").strip()
+                  if not proj_id:
+                      errors.append("app/google-services.json missing project_info.project_id")
+                  clients = gs.get("client") or []
+                  matched = None
+                  for c in clients:
+                      pkg = ((c.get("client_info") or {}).get("android_client_info") or {}).get("package_name", "")
+                      if pkg == expected_app_id:
+                          matched = c
+                          break
+                  if matched is None:
+                      errors.append(f"app/google-services.json has no client entry matching package_name '{expected_app_id}'")
+                  else:
+                      app_id_val = (matched.get("client_info") or {}).get("mobilesdk_app_id", "").strip()
+                      if not app_id_val:
+                          errors.append("app/google-services.json missing mobilesdk_app_id")
+                      api_keys = matched.get("api_key") or []
+                      if not api_keys or not (api_keys[0].get("current_key") or "").strip():
+                          errors.append("app/google-services.json missing api_key[0].current_key")
+                      oauth_clients = matched.get("oauth_client") or []
+                      web_clients = [
+                          oc for oc in oauth_clients
+                          if oc.get("client_type") == 3
+                          and isinstance(oc.get("client_id"), str)
+                          and oc["client_id"].strip().endswith(".apps.googleusercontent.com")
+                      ]
+                      if not web_clients:
+                          errors.append("app/google-services.json missing OAuth Web client entry with client_type == 3 (*.apps.googleusercontent.com) required for default_web_client_id")
+                  if not errors:
+                      firebase_mode = "verified_secret" if os.environ.get("DECODED_FROM_SECRET") == "true" else "verified_workspace"
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}")
+              sys.exit(1)
+
+          signing_mode = os.environ.get("SIGNING_MODE", "unknown")
+          auth_ready = (signing_mode == "persistent_dev_secret") and (firebase_mode in ("verified_secret", "verified_workspace"))
+          apk_class = "auth-ready" if auth_ready else "compile-only"
+
+          if os.environ.get("REQUIRE_AUTH_READY", "false").lower() == "true" and not auth_ready:
+              print(f"::error::require_auth_ready=true but build is not authentication-ready (signing_mode={signing_mode}, firebase_config_mode={firebase_mode}). Configure DEV_DEBUG_KEYSTORE_BASE64 and GOOGLE_SERVICES_JSON_BASE64 secrets.")
+              sys.exit(1)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"signing_mode={signing_mode}\n")
+              out.write(f"firebase_config_mode={firebase_mode}\n")
+              out.write(f"apk_class={apk_class}\n")
+
+          print(f"Configuration validation passed: signing_mode={signing_mode}, firebase_config_mode={firebase_mode}, apk_class={apk_class}")
+          PY
 
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
@@ -176,12 +340,24 @@ jobs:
         if: github.event_name != 'workflow_dispatch' || inputs.build_debug_apk
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
+      - name: Verify generated default_web_client_id for authentication-ready builds
+        if: steps.assemble_apk.outcome == 'success' && steps.classify.outputs.apk_class == 'auth-ready'
+        run: |
+          set -euo pipefail
+          RES_XML="app/build/generated/res/processDebugGoogleServices/values/values.xml"
+          if [ ! -f "$RES_XML" ] || ! grep -q 'name="default_web_client_id"' "$RES_XML"; then
+            echo "::error::Authentication-ready build did not generate default_web_client_id in $RES_XML."
+            exit 1
+          fi
+          echo "Verified Google Services generated default_web_client_id resource for auth-ready APK."
+
       - name: Stage SHA-stamped Debug APK & metadata
         id: stage_apk
         if: steps.assemble_apk.outcome == 'success'
         env:
-          SIGNING_MODE: ${{ steps.keystore_trusted.outputs.signing_mode || steps.keystore_pr.outputs.signing_mode || 'unknown' }}
-          APK_CLASS: ${{ steps.keystore_trusted.outputs.apk_class || steps.keystore_pr.outputs.apk_class || 'compile-only' }}
+          SIGNING_MODE: ${{ steps.classify.outputs.signing_mode }}
+          FIREBASE_CONFIG_MODE: ${{ steps.classify.outputs.firebase_config_mode }}
+          APK_CLASS: ${{ steps.classify.outputs.apk_class }}
         run: |
           set -euo pipefail
           SHORT_SHA="${GITHUB_SHA::8}"
@@ -199,12 +375,13 @@ jobs:
             echo "event=${GITHUB_EVENT_NAME}"
             echo "run_id=${GITHUB_RUN_ID}"
             echo "signing_mode=${SIGNING_MODE}"
+            echo "firebase_config_mode=${FIREBASE_CONFIG_MODE}"
             echo "apk_classification=${APK_CLASS}"
             echo "apk_file=${APK_FILENAME}"
             if [ "${APK_CLASS}" = "compile-only" ]; then
-              echo "google_signin_note=COMPILATION-ONLY APK (ephemeral debug key). Google Sign-In will fail until DEV_DEBUG_KEYSTORE_BASE64 is configured and its fingerprints are registered in Firebase."
+              echo "google_signin_note=COMPILATION-ONLY APK. Requires both DEV_DEBUG_KEYSTORE_BASE64 (with Firebase SHA-1/SHA-256 registered) and GOOGLE_SERVICES_JSON_BASE64 for Google Sign-In."
             else
-              echo "google_signin_note=Signed with persistent DEV_DEBUG_KEYSTORE_BASE64. Google Sign-In requires this certificate's SHA-1/SHA-256 fingerprints to be registered in Firebase."
+              echo "google_signin_note=Authentication-ready debug build (persistent dev keystore + validated google-services.json). Confirm SHA-1/SHA-256 fingerprint is registered in Firebase."
             fi
           } > "$STAGE_DIR/build-metadata.txt"
           echo "apk_filename=${APK_FILENAME}" >> "$GITHUB_OUTPUT"
@@ -227,6 +404,17 @@ jobs:
         continue-on-error: true
         run: ./gradlew :app:lintDebug --no-daemon --stacktrace
 
+      - name: Parse Android Lint findings summary
+        id: lint_metrics
+        if: always()
+        run: |
+          set -euo pipefail
+          LINT_COUNTS="unavailable (lint report not generated)"
+          if [ -f "app/build/reports/lint-results-debug.xml" ]; then
+            LINT_COUNTS="$(python3 -c "import xml.etree.ElementTree as ET; issues = ET.parse('app/build/reports/lint-results-debug.xml').getroot().findall('issue'); e = sum(1 for i in issues if i.attrib.get('severity') in ('Error', 'Fatal')); w = sum(1 for i in issues if i.attrib.get('severity') == 'Warning'); print(f'{e} errors, {w} warnings')" 2>/dev/null || echo 'parse_failed')"
+          fi
+          echo "lint_counts=${LINT_COUNTS}" >> "$GITHUB_OUTPUT"
+
       - name: Upload Android Lint report
         id: upload_lint
         if: always() && (github.event_name != 'workflow_dispatch' || inputs.run_lint)
@@ -239,55 +427,69 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Clean up ephemeral / temporary keystore file
-        if: always()
-        run: rm -f debug.keystore
-
-      - name: Publish accurate mobile-friendly build summary
+      - name: Clean up temporary keystore and secret-decoded Firebase config
         if: always()
         env:
-          SIGNING_MODE: ${{ steps.keystore_trusted.outputs.signing_mode || steps.keystore_pr.outputs.signing_mode || 'not_run' }}
-          APK_CLASS: ${{ steps.keystore_trusted.outputs.apk_class || steps.keystore_pr.outputs.apk_class || 'none' }}
-          UNIT_OUTCOME: ${{ steps.unit_tests.outcome }}
-          ASSEMBLE_OUTCOME: ${{ steps.assemble_apk.outcome }}
-          UPLOAD_APK_OUTCOME: ${{ steps.upload_apk.outcome }}
-          APK_ARTIFACT_NAME: ${{ steps.stage_apk.outputs.artifact_name }}
-          APK_FILENAME: ${{ steps.stage_apk.outputs.apk_filename }}
-          LINT_OUTCOME: ${{ steps.android_lint.outcome }}
-          UPLOAD_LINT_OUTCOME: ${{ steps.upload_lint.outcome }}
+          DECODED_FROM_SECRET: ${{ steps.firebase_trusted.outputs.decoded_from_secret || 'false' }}
         run: |
-          set -euo pipefail
-          LINT_COUNTS="unavailable (lint report not generated)"
-          if [ -f "app/build/reports/lint-results-debug.xml" ]; then
-            LINT_COUNTS="$(python3 -c "import xml.etree.ElementTree as ET; issues = ET.parse('app/build/reports/lint-results-debug.xml').getroot().findall('issue'); e = sum(1 for i in issues if i.attrib.get('severity') in ('Error', 'Fatal')); w = sum(1 for i in issues if i.attrib.get('severity') == 'Warning'); print(f'{e} errors, {w} warnings')" 2>/dev/null || echo 'parse_failed')"
+          rm -f debug.keystore
+          if [ "${DECODED_FROM_SECRET}" = "true" ]; then
+            rm -f app/google-services.json
           fi
 
-          if [ "${UNIT_OUTCOME}" = "success" ] && [ "${UPLOAD_APK_OUTCOME}" = "success" ] && [ "${LINT_OUTCOME}" = "success" ] && [ "${SIGNING_MODE}" = "persistent_dev_secret" ]; then
-            VERIFICATION_LABEL="FULLY VERIFIED (Tests + Lint Passed, Persistent Dev Key)"
-          elif [ "${UNIT_OUTCOME}" = "success" ] && [ "${UPLOAD_APK_OUTCOME}" = "success" ]; then
-            VERIFICATION_LABEL="NOT FULLY VERIFIED (APK built as ${APK_CLASS}; lint outcome: ${LINT_OUTCOME}; signing: ${SIGNING_MODE})"
+  ci-verification-summary:
+    name: CI Verification Summary
+    runs-on: ubuntu-latest
+    needs:
+      - firestore-rules-test
+      - android-unit-lint-apk
+    if: always()
+    timeout-minutes: 5
+    steps:
+      - name: Publish unified truthful CI summary
+        env:
+          FIRESTORE_RESULT: ${{ needs.firestore-rules-test.result }}
+          ANDROID_RESULT: ${{ needs.android-unit-lint-apk.result }}
+          SIGNING_MODE: ${{ needs.android-unit-lint-apk.outputs.signing_mode || 'not_run' }}
+          FIREBASE_CONFIG_MODE: ${{ needs.android-unit-lint-apk.outputs.firebase_config_mode || 'not_run' }}
+          APK_CLASS: ${{ needs.android-unit-lint-apk.outputs.apk_class || 'none' }}
+          UNIT_OUTCOME: ${{ needs.android-unit-lint-apk.outputs.unit_tests_outcome || 'not_run' }}
+          ASSEMBLE_OUTCOME: ${{ needs.android-unit-lint-apk.outputs.assemble_apk_outcome || 'not_run' }}
+          UPLOAD_APK_OUTCOME: ${{ needs.android-unit-lint-apk.outputs.upload_apk_outcome || 'not_run' }}
+          APK_ARTIFACT_NAME: ${{ needs.android-unit-lint-apk.outputs.apk_artifact_name || '' }}
+          APK_FILENAME: ${{ needs.android-unit-lint-apk.outputs.apk_filename || '' }}
+          LINT_OUTCOME: ${{ needs.android-unit-lint-apk.outputs.lint_outcome || 'not_run' }}
+          LINT_COUNTS: ${{ needs.android-unit-lint-apk.outputs.lint_counts || 'unavailable' }}
+          UPLOAD_LINT_OUTCOME: ${{ needs.android-unit-lint-apk.outputs.upload_lint_outcome || 'not_run' }}
+        run: |
+          set -euo pipefail
+          if [ "${FIRESTORE_RESULT}" = "success" ] && [ "${UNIT_OUTCOME}" = "success" ] && [ "${LINT_OUTCOME}" = "success" ] && [ "${UPLOAD_APK_OUTCOME}" = "success" ] && [ "${APK_CLASS}" = "auth-ready" ]; then
+            VERIFICATION_LABEL="FULLY VERIFIED (Firestore + Unit Tests + Lint Passed, Auth-Ready APK)"
+          elif [ "${FIRESTORE_RESULT}" = "success" ] && [ "${UNIT_OUTCOME}" = "success" ] && [ "${UPLOAD_APK_OUTCOME}" = "success" ]; then
+            VERIFICATION_LABEL="NOT FULLY VERIFIED (APK built as ${APK_CLASS}; lint: ${LINT_OUTCOME}; signing: ${SIGNING_MODE}; firebase: ${FIREBASE_CONFIG_MODE})"
           else
-            VERIFICATION_LABEL="FAILED / INCOMPLETE (Unit tests: ${UNIT_OUTCOME}; APK upload: ${UPLOAD_APK_OUTCOME})"
+            VERIFICATION_LABEL="FAILED / INCOMPLETE (Firestore: ${FIRESTORE_RESULT}; Unit tests: ${UNIT_OUTCOME}; APK upload: ${UPLOAD_APK_OUTCOME})"
           fi
 
           {
-            echo "## NurseFlow Checkpoint 2A-0 CI Summary"
+            echo "## NurseFlow Checkpoint 2A-0 CI Verification Summary"
             echo "- **Commit SHA:** \`${GITHUB_SHA}\`"
-            echo "- **Overall Verification Status:** **${VERIFICATION_LABEL}**"
-            echo "- **Signing Mode:** \`${SIGNING_MODE}\` (\`${APK_CLASS}\`)"
+            echo "- **Overall Status:** **${VERIFICATION_LABEL}**"
+            echo "- **Firestore Security Rules Tests:** \`${FIRESTORE_RESULT}\`"
             echo "- **Kotlin Unit & Robolectric Tests:** \`${UNIT_OUTCOME}\`"
-            echo "- **Debug APK Assembly:** \`${ASSEMBLE_OUTCOME}\`"
+            echo "- **Android Lint (Baseline Report):** \`${LINT_OUTCOME}\` — ${LINT_COUNTS}"
+            echo "- **Debug Signing Mode:** \`${SIGNING_MODE}\`"
+            echo "- **Firebase Config Mode:** \`${FIREBASE_CONFIG_MODE}\`"
             if [ "${UPLOAD_APK_OUTCOME}" = "success" ] && [ -n "${APK_ARTIFACT_NAME}" ]; then
-              echo "- **Debug APK Artifact:** AVAILABLE — \`${APK_ARTIFACT_NAME}\` (\`${APK_FILENAME}\`)"
+              echo "- **Debug APK Artifact:** AVAILABLE — \`${APK_ARTIFACT_NAME}\` (\`${APK_FILENAME}\`, classification: \`${APK_CLASS}\`)"
               if [ "${APK_CLASS}" = "compile-only" ]; then
-                echo "  - *Auth Notice:* **Compilation-only APK** (signed with an ephemeral CI key). Google Sign-In will not work until \`DEV_DEBUG_KEYSTORE_BASE64\` is configured and its SHA-1/SHA-256 fingerprints are registered in Firebase."
+                echo "  - *Auth Notice:* **Compilation-only APK.** Configure both \`DEV_DEBUG_KEYSTORE_BASE64\` (register SHA-1/SHA-256 in Firebase) and \`GOOGLE_SERVICES_JSON_BASE64\` for an authentication-ready APK."
               else
-                echo "  - *Auth Notice:* Signed with persistent \`DEV_DEBUG_KEYSTORE_BASE64\`. Confirm its SHA-1/SHA-256 fingerprints are registered in Firebase for Google Sign-In."
+                echo "  - *Auth Notice:* **Authentication-ready APK** (persistent dev keystore + validated \`google-services.json\` with \`default_web_client_id\`)."
               fi
             else
               echo "- **Debug APK Artifact:** **NONE** (assembly: \`${ASSEMBLE_OUTCOME}\`, upload: \`${UPLOAD_APK_OUTCOME}\`)"
             fi
-            echo "- **Android Lint (Non-Blocking Baseline Report):** \`${LINT_OUTCOME}\` — ${LINT_COUNTS}"
             if [ "${UPLOAD_LINT_OUTCOME}" = "success" ]; then
               echo "- **Android Lint Artifact:** AVAILABLE — \`nurseflow-lint-report-${GITHUB_SHA}\`"
             else
