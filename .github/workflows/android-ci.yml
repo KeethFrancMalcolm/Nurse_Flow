@@ -19,6 +19,11 @@ on:
         required: false
         type: boolean
         default: true
+      run_emulator_smoke:
+        description: "Run Android emulator startup smoke test on assembled APK"
+        required: false
+        type: boolean
+        default: true
       require_auth_ready:
         description: "Fail fast if persistent signing key or google-services.json secret is missing"
         required: false
@@ -199,7 +204,7 @@ jobs:
           else
             echo "decoded_from_secret=false" >> "$GITHUB_OUTPUT"
             echo "firebase_config_present=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::GOOGLE_SERVICES_JSON_BASE64 secret is not configured and app/google-services.json is absent. Build will proceed in compilation-only mode without fabricating OAuth credentials; Google Sign-In will require GOOGLE_SERVICES_JSON_BASE64."
+            echo "::warning::GOOGLE_SERVICES_JSON_BASE64 secret is not configured and app/google-services.json is absent. Build will proceed in compilation-only mode; app will display a controlled Firebase diagnostic screen instead of crashing."
           fi
 
       - name: Verify pull_request Firebase isolation (zero secrets accessed)
@@ -231,7 +236,6 @@ jobs:
           expected_app_id = "com.aistudio.nurseflow.vrktqm"
           errors = []
 
-          # 1. Verify applicationId in app/build.gradle.kts
           gradle_path = "app/build.gradle.kts"
           if not os.path.isfile(gradle_path):
               errors.append("Missing app/build.gradle.kts")
@@ -241,7 +245,6 @@ jobs:
               if not m or m.group(1) != expected_app_id:
                   errors.append(f"app/build.gradle.kts applicationId mismatch (expected {expected_app_id})")
 
-          # 2. Verify firebase_applet_config.xml and firebase.json consistency
           xml_path = "app/src/main/res/values/firebase_applet_config.xml"
           db_id = ""
           if not os.path.isfile(xml_path):
@@ -266,7 +269,6 @@ jobs:
               if db_id and db_id not in dbs:
                   errors.append(f"firebase.json database list {dbs} does not include firestore_database_id '{db_id}'")
 
-          # 3. Validate app/google-services.json when present (never log secret values)
           gs_path = "app/google-services.json"
           firebase_mode = "missing_secret" if os.environ.get("EVENT_NAME") != "pull_request" else "pr_no_secrets"
           if os.path.isfile(gs_path):
@@ -340,16 +342,18 @@ jobs:
         if: github.event_name != 'workflow_dispatch' || inputs.build_debug_apk
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
-      - name: Verify generated default_web_client_id for authentication-ready builds
-        if: steps.assemble_apk.outcome == 'success' && steps.classify.outputs.apk_class == 'auth-ready'
+      - name: Verify generated Firebase XML resources for Firebase-configured builds
+        if: steps.assemble_apk.outcome == 'success' && (steps.classify.outputs.firebase_config_mode == 'verified_secret' || steps.classify.outputs.firebase_config_mode == 'verified_workspace')
         run: |
           set -euo pipefail
           RES_XML="app/build/generated/res/processDebugGoogleServices/values/values.xml"
-          if [ ! -f "$RES_XML" ] || ! grep -q 'name="default_web_client_id"' "$RES_XML"; then
-            echo "::error::Authentication-ready build did not generate default_web_client_id in $RES_XML."
-            exit 1
-          fi
-          echo "Verified Google Services generated default_web_client_id resource for auth-ready APK."
+          for key in google_app_id google_api_key project_id default_web_client_id; do
+            if [ ! -f "$RES_XML" ] || ! grep -q "name=\"${key}\"" "$RES_XML"; then
+              echo "::error::Firebase-configured build did not generate required resource '${key}' in $RES_XML."
+              exit 1
+            fi
+          done
+          echo "Verified generated Firebase resources (google_app_id, google_api_key, project_id, default_web_client_id) without logging values."
 
       - name: Stage SHA-stamped Debug APK & metadata
         id: stage_apk
@@ -379,7 +383,7 @@ jobs:
             echo "apk_classification=${APK_CLASS}"
             echo "apk_file=${APK_FILENAME}"
             if [ "${APK_CLASS}" = "compile-only" ]; then
-              echo "google_signin_note=COMPILATION-ONLY APK. Requires both DEV_DEBUG_KEYSTORE_BASE64 (with Firebase SHA-1/SHA-256 registered) and GOOGLE_SERVICES_JSON_BASE64 for Google Sign-In."
+              echo "google_signin_note=COMPILATION-ONLY APK. Launches into controlled Firebase diagnostic screen when google-services.json is absent. Configure DEV_DEBUG_KEYSTORE_BASE64 and GOOGLE_SERVICES_JSON_BASE64 for an auth-ready build."
             else
               echo "google_signin_note=Authentication-ready debug build (persistent dev keystore + validated google-services.json). Confirm SHA-1/SHA-256 fingerprint is registered in Firebase."
             fi
@@ -437,19 +441,71 @@ jobs:
             rm -f app/google-services.json
           fi
 
+  android-emulator-smoke-test:
+    name: Android Emulator Startup Smoke Test
+    runs-on: ubuntu-latest
+    needs:
+      - android-unit-lint-apk
+    if: >-
+      needs.android-unit-lint-apk.outputs.upload_apk_outcome == 'success' &&
+      (github.event_name != 'workflow_dispatch' || inputs.run_emulator_smoke)
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download assembled Debug APK artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.android-unit-lint-apk.outputs.apk_artifact_name }}
+          path: downloaded-apk
+
+      - name: Enable KVM group permissions for Android Emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run Android Emulator cold launch, UI & restart smoke test
+        uses: reactivecircus/android-emulator-runner@e93c997dcab69054e999e3924af3d21c4a736e13 # v2.9.0
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disk-size: 4096M
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            chmod +x ci/scripts/emulator-smoke-test.sh
+            ci/scripts/emulator-smoke-test.sh \
+              "downloaded-apk/${{ needs.android-unit-lint-apk.outputs.apk_filename }}" \
+              "${{ needs.android-unit-lint-apk.outputs.firebase_config_mode }}"
+
+      - name: Upload sanitized emulator smoke test report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nurseflow-emulator-smoke-report-${{ github.sha }}
+          path: build-artifacts/smoke-report/
+          if-no-files-found: ignore
+          retention-days: 7
+
   ci-verification-summary:
     name: CI Verification Summary
     runs-on: ubuntu-latest
     needs:
       - firestore-rules-test
       - android-unit-lint-apk
+      - android-emulator-smoke-test
     if: always()
     timeout-minutes: 5
     steps:
-      - name: Publish unified truthful CI summary
+      - name: Publish unified truthful CI & runtime verification summary
         env:
           FIRESTORE_RESULT: ${{ needs.firestore-rules-test.result }}
           ANDROID_RESULT: ${{ needs.android-unit-lint-apk.result }}
+          SMOKE_RESULT: ${{ needs.android-emulator-smoke-test.result }}
           SIGNING_MODE: ${{ needs.android-unit-lint-apk.outputs.signing_mode || 'not_run' }}
           FIREBASE_CONFIG_MODE: ${{ needs.android-unit-lint-apk.outputs.firebase_config_mode || 'not_run' }}
           APK_CLASS: ${{ needs.android-unit-lint-apk.outputs.apk_class || 'none' }}
@@ -463,29 +519,32 @@ jobs:
           UPLOAD_LINT_OUTCOME: ${{ needs.android-unit-lint-apk.outputs.upload_lint_outcome || 'not_run' }}
         run: |
           set -euo pipefail
-          if [ "${FIRESTORE_RESULT}" = "success" ] && [ "${UNIT_OUTCOME}" = "success" ] && [ "${LINT_OUTCOME}" = "success" ] && [ "${UPLOAD_APK_OUTCOME}" = "success" ] && [ "${APK_CLASS}" = "auth-ready" ]; then
-            VERIFICATION_LABEL="FULLY VERIFIED (Firestore + Unit Tests + Lint Passed, Auth-Ready APK)"
-          elif [ "${FIRESTORE_RESULT}" = "success" ] && [ "${UNIT_OUTCOME}" = "success" ] && [ "${UPLOAD_APK_OUTCOME}" = "success" ]; then
-            VERIFICATION_LABEL="NOT FULLY VERIFIED (APK built as ${APK_CLASS}; lint: ${LINT_OUTCOME}; signing: ${SIGNING_MODE}; firebase: ${FIREBASE_CONFIG_MODE})"
+          if [ "${FIRESTORE_RESULT}" = "success" ] && [ "${UNIT_OUTCOME}" = "success" ] && [ "${LINT_OUTCOME}" = "success" ] && [ "${UPLOAD_APK_OUTCOME}" = "success" ] && [ "${SMOKE_RESULT}" = "success" ] && [ "${APK_CLASS}" = "auth-ready" ]; then
+            VERIFICATION_LABEL="FULLY VERIFIED & RUNTIME-VERIFIED (Firestore + Unit + Lint + Emulator Smoke Passed, Auth-Ready APK)"
+          elif [ "${FIRESTORE_RESULT}" = "success" ] && [ "${UNIT_OUTCOME}" = "success" ] && [ "${UPLOAD_APK_OUTCOME}" = "success" ] && [ "${SMOKE_RESULT}" = "success" ] && [ "${APK_CLASS}" = "auth-ready" ]; then
+            VERIFICATION_LABEL="RUNTIME-VERIFIED (NOT FULLY VERIFIED — baseline Android Lint outcome: ${LINT_OUTCOME}; auth-ready startup & Login screen passed)"
+          elif [ "${FIRESTORE_RESULT}" = "success" ] && [ "${UNIT_OUTCOME}" = "success" ] && [ "${UPLOAD_APK_OUTCOME}" = "success" ] && [ "${SMOKE_RESULT}" = "success" ]; then
+            VERIFICATION_LABEL="COMPILE-ONLY DIAGNOSTIC-VERIFIED (NOT auth-ready / NOT fully verified — controlled diagnostic screen passed; lint: ${LINT_OUTCOME})"
           else
-            VERIFICATION_LABEL="FAILED / INCOMPLETE (Firestore: ${FIRESTORE_RESULT}; Unit tests: ${UNIT_OUTCOME}; APK upload: ${UPLOAD_APK_OUTCOME})"
+            VERIFICATION_LABEL="FAILED / NOT RUNTIME-VERIFIED (Firestore: ${FIRESTORE_RESULT}; Unit: ${UNIT_OUTCOME}; APK upload: ${UPLOAD_APK_OUTCOME}; Emulator smoke: ${SMOKE_RESULT})"
           fi
 
           {
-            echo "## NurseFlow Checkpoint 2A-0 CI Verification Summary"
+            echo "## NurseFlow Checkpoint 2A-0 CI & Runtime Verification Summary"
             echo "- **Commit SHA:** \`${GITHUB_SHA}\`"
             echo "- **Overall Status:** **${VERIFICATION_LABEL}**"
             echo "- **Firestore Security Rules Tests:** \`${FIRESTORE_RESULT}\`"
             echo "- **Kotlin Unit & Robolectric Tests:** \`${UNIT_OUTCOME}\`"
             echo "- **Android Lint (Baseline Report):** \`${LINT_OUTCOME}\` — ${LINT_COUNTS}"
+            echo "- **Android Emulator Startup Smoke Test:** \`${SMOKE_RESULT}\`"
             echo "- **Debug Signing Mode:** \`${SIGNING_MODE}\`"
             echo "- **Firebase Config Mode:** \`${FIREBASE_CONFIG_MODE}\`"
             if [ "${UPLOAD_APK_OUTCOME}" = "success" ] && [ -n "${APK_ARTIFACT_NAME}" ]; then
               echo "- **Debug APK Artifact:** AVAILABLE — \`${APK_ARTIFACT_NAME}\` (\`${APK_FILENAME}\`, classification: \`${APK_CLASS}\`)"
               if [ "${APK_CLASS}" = "compile-only" ]; then
-                echo "  - *Auth Notice:* **Compilation-only APK.** Configure both \`DEV_DEBUG_KEYSTORE_BASE64\` (register SHA-1/SHA-256 in Firebase) and \`GOOGLE_SERVICES_JSON_BASE64\` for an authentication-ready APK."
+                echo "  - *Auth Notice:* **Compilation-only APK.** Displays controlled Firebase Configuration Diagnostic screen until both \`DEV_DEBUG_KEYSTORE_BASE64\` and \`GOOGLE_SERVICES_JSON_BASE64\` are configured."
               else
-                echo "  - *Auth Notice:* **Authentication-ready APK** (persistent dev keystore + validated \`google-services.json\` with \`default_web_client_id\`)."
+                echo "  - *Auth Notice:* **Authentication-ready APK** (persistent dev keystore + validated \`google-services.json\`). Startup & Login screen verified in emulator; complete interactive Google Sign-In verification on a physical device with registered SHA-1/SHA-256."
               fi
             else
               echo "- **Debug APK Artifact:** **NONE** (assembly: \`${ASSEMBLE_OUTCOME}\`, upload: \`${UPLOAD_APK_OUTCOME}\`)"

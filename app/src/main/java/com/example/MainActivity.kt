@@ -62,7 +62,8 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.RosterAiScannerService
 import com.example.data.NurseFlowRepository
-import com.example.firebase.configureAppCheck
+import com.example.firebase.FirebaseBootstrapState
+import com.example.firebase.initializeFirebaseSafely
 import com.example.model.OperatingMode
 import com.example.model.SupportConfig
 import com.example.model.UiState
@@ -71,6 +72,7 @@ import com.example.model.UserRole
 import com.example.notifications.ReminderEngine
 import com.example.ui.NurseFlowViewModel
 import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.FirebaseConfigDiagnosticScreen
 import com.example.ui.components.NurseFlowBrandMark
 import com.example.ui.screens.CalendarScreen
 import com.example.ui.screens.HomeScreen
@@ -97,11 +99,27 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
-        // Mandatory: initialize Firebase & App Check with the launch intent BEFORE Compose UI / ViewModels.
-        configureAppCheck(this, intent)
+        // Mandatory: verify and initialize Firebase & App Check BEFORE any Auth, Firestore, or AI access.
+        val initialBootstrapState = initializeFirebaseSafely(this, intent)
 
         setContent {
-            AppContent()
+            var bootstrapState by remember { mutableStateOf(initialBootstrapState) }
+            when (val current = bootstrapState) {
+                is FirebaseBootstrapState.ConfigurationMissing -> {
+                    NurseFlowTheme {
+                        FirebaseConfigDiagnosticScreen(
+                            state = current,
+                            onRetry = {
+                                bootstrapState = initializeFirebaseSafely(this, intent)
+                            }
+                        )
+                    }
+                }
+
+                is FirebaseBootstrapState.Ready -> {
+                    AppContent()
+                }
+            }
         }
     }
 }
