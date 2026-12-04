@@ -1516,5 +1516,387 @@ test("Security Audit: Valid QuickDutyRepositoryExt calendar writes, logAudit par
   );
 });
 
+test("Security Audit: Personal record isolation across profile, duty_entries, and all 6 private subcollections", async () => {
+  const nurseADb = testEnv.authenticatedContext(NURSE_A_UID, {
+    email: "nursea@personal.org",
+    email_verified: true,
+  }).firestore();
+  const nurseBDb = testEnv.authenticatedContext(NURSE_B_UID, {
+    email: "nurseb@otherhospital.org",
+    email_verified: true,
+  }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Seed Nurse A's private profile, personal duty, and all 6 personal subcollections
+  await assertSucceeds(
+    nurseADb.collection("users").doc(NURSE_A_UID).set({
+      userId: NURSE_A_UID,
+      displayName: "Nurse A",
+      email: "nursea@personal.org",
+      role: "NURSE",
+      departmentId: "std_other",
+      departmentName: "Personal",
+      employeeCode: "NF-A01",
+      title: "RN",
+      operatingMode: "PERSONAL",
+      mobileNumber: "+94770001111",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    nurseADb.collection("duty_entries").doc("duty_priv_a1").set({
+      rosterId: "personal_quick_2026-12",
+      nurseId: NURSE_A_UID,
+      nurseName: "Nurse A",
+      departmentId: "std_other",
+      departmentName: "Personal",
+      date: "2026-12-06",
+      monthKey: "2026-12",
+      shiftCode: "M",
+      shiftType: "MORNING",
+      startTime: "07:00",
+      endTime: "13:00",
+      durationHours: 6.0,
+      confirmationStatus: "CONFIRMED",
+      actualDutyStatus: "PLANNED",
+      isPersonalEdit: true,
+      deleted: false,
+      originalShiftCode: "M",
+      originalShiftType: "MORNING",
+      originalStartTime: "07:00",
+      originalEndTime: "13:00",
+      originalRosterRef: "Quick Edit Palette",
+      extractionConfidence: 1.0,
+      sourceCellHint: "Quick Edit Palette",
+      notes: "Private shift note",
+      changeHistoryCount: 0,
+      lastChangedSummary: "",
+      published: false,
+      uploadedByUid: NURSE_A_UID,
+      reviewerUids: [NURSE_A_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  const privateSubcollections = [
+    ["custom_shifts", "cs_1", { ownerUid: NURSE_A_UID, code: "S1", label: "Split", active: true }],
+    ["custom_leaves", "cl_1", { ownerUid: NURSE_A_UID, shortCode: "STL", name: "Study", active: true }],
+    ["duty_days", "2026-12-06", { date: "2026-12-06", monthKey: "2026-12", dayStatus: "WORKING", normalizedCode: "M" }],
+    ["custom_departments", "cd_1", { ownerUid: NURSE_A_UID, name: "Day Surgery", code: "DSU", active: true }],
+    ["backup_manifests", "bm_1", { ownerUid: NURSE_A_UID, label: "Manual", triggerType: "MANUAL", schemaVersion: 2 }],
+    ["backups", "bm_1", { ownerUid: NURSE_A_UID, payload: "H4sIAAAAAAAAAw==", schemaVersion: 2 }],
+  ];
+
+  for (const [subcol, docId, data] of privateSubcollections) {
+    await assertSucceeds(
+      nurseADb.collection("users").doc(NURSE_A_UID).collection(subcol).doc(docId).set(data)
+    );
+    // Nurse B (different user / external org) is denied get, list, write, and delete
+    await assertFails(
+      nurseBDb.collection("users").doc(NURSE_A_UID).collection(subcol).doc(docId).get()
+    );
+    await assertFails(
+      nurseBDb.collection("users").doc(NURSE_A_UID).collection(subcol).get()
+    );
+    await assertFails(
+      nurseBDb.collection("users").doc(NURSE_A_UID).collection(subcol).doc("injected_1").set(data)
+    );
+    await assertFails(
+      nurseBDb.collection("users").doc(NURSE_A_UID).collection(subcol).doc(docId).delete()
+    );
+  }
+
+  // Nurse B cannot get, list, update, or delete Nurse A's private profile or personal duty
+  await assertFails(nurseBDb.collection("users").doc(NURSE_A_UID).get());
+  await assertFails(nurseBDb.collection("users").where("userId", "==", NURSE_A_UID).get());
+  await assertFails(nurseBDb.collection("duty_entries").doc("duty_priv_a1").get());
+  await assertFails(nurseBDb.collection("duty_entries").where("nurseId", "==", NURSE_A_UID).get());
+  await assertFails(nurseBDb.collection("duty_entries").doc("duty_priv_a1").delete());
+});
+
+test("Security Audit: Cross-organization / non-participant access denial across hospital workflows", async () => {
+  const adminDb = adminContext().firestore();
+  const externalNurseDb = testEnv.authenticatedContext("org_b_nurse", {
+    email: "external@hospitalb.org",
+    email_verified: true,
+  }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Seed Hospital A workflow documents (department, staff, draft roster, overtime, leave, reconciliation, exchange, notification)
+  await assertSucceeds(
+    adminDb.collection("departments").doc("dept_hosp_a").set({
+      name: "Hospital A ICU",
+      code: "H_ICU",
+      supervisorId: SUPERVISOR_UID,
+      minRestHoursBetweenShifts: 11,
+      maxWeeklyHours: 48,
+      maxConsecutiveNightShifts: 4,
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("staff_directory").doc(NURSE_A_UID).set({
+      staffUid: NURSE_A_UID,
+      displayName: "Hospital A Nurse",
+      employeeCode: "HA-100",
+      role: "NURSE",
+      departmentId: "dept_hosp_a",
+      departmentName: "Hospital A ICU",
+      title: "RN",
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("rosters").doc("roster_draft_a").set({
+      departmentId: "dept_hosp_a",
+      departmentName: "Hospital A ICU",
+      monthKey: "2026-12",
+      isPersonalRoster: false,
+      title: "Hospital A Dec Draft",
+      status: "EXTRACTED",
+      sourceFileName: "dec.pdf",
+      sourceMimeType: "application/pdf",
+      aiConfidenceAvg: 0.95,
+      uploadedByUid: ADMIN_UID,
+      entryCount: 10,
+      warningCount: 0,
+      reviewerUids: [SUPERVISOR_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("overtime_records").doc("ot_a1").set({
+      nurseId: NURSE_A_UID,
+      nurseName: "Hospital A Nurse",
+      departmentId: "dept_hosp_a",
+      departmentName: "Hospital A ICU",
+      date: "2026-12-03",
+      monthKey: "2026-12",
+      startTime: "19:00",
+      endTime: "23:00",
+      durationHours: 4.0,
+      reason: "Emergency ICU coverage",
+      supportingNotes: "",
+      attachmentName: "",
+      status: "PENDING",
+      approvingSupervisorUid: "",
+      approvingSupervisorName: "",
+      adminDecisionNote: "",
+      overlapWarning: "",
+      participantUids: [NURSE_A_UID, SUPERVISOR_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("leave_balances").doc("lb_a1").set({
+      nurseId: NURSE_A_UID,
+      nurseName: "Hospital A Nurse",
+      departmentId: "dept_hosp_a",
+      categoryCode: "AL",
+      categoryName: "Annual Leave",
+      year: 2026,
+      openingBalance: 21,
+      earned: 0,
+      used: 2,
+      adjustments: 0,
+      remainingBalance: 19,
+      reviewerUids: [SUPERVISOR_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("leave_requests").doc("lr_a1").set({
+      nurseId: NURSE_A_UID,
+      nurseName: "Hospital A Nurse",
+      departmentId: "dept_hosp_a",
+      departmentName: "Hospital A ICU",
+      categoryCode: "AL",
+      categoryName: "Annual Leave",
+      startDate: "2026-12-10",
+      endDate: "2026-12-12",
+      daysRequested: 3,
+      reason: "Planned annual vacation",
+      status: "PENDING",
+      supervisorNote: "",
+      adminNote: "",
+      participantUids: [NURSE_A_UID, SUPERVISOR_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // External Hospital B nurse cannot read private Hospital A draft rosters, overtime, leave balances, or leave requests
+  await assertFails(externalNurseDb.collection("rosters").doc("roster_draft_a").get());
+  await assertFails(externalNurseDb.collection("overtime_records").doc("ot_a1").get());
+  await assertFails(externalNurseDb.collection("leave_balances").doc("lb_a1").get());
+  await assertFails(externalNurseDb.collection("leave_requests").doc("lr_a1").get());
+
+  // External Hospital B nurse cannot mutate/delete Hospital A departments, staff directory, rosters, or grant themselves admin
+  await assertFails(externalNurseDb.collection("departments").doc("dept_hosp_a").update({ name: "Hijacked", updatedAt: now }));
+  await assertFails(externalNurseDb.collection("departments").doc("dept_hosp_a").delete());
+  await assertFails(externalNurseDb.collection("staff_directory").doc(NURSE_A_UID).update({ role: "ADMINISTRATOR", updatedAt: now }));
+  await assertFails(externalNurseDb.collection("rosters").doc("roster_draft_a").update({ status: "PUBLISHED", updatedAt: now }));
+  await assertFails(
+    externalNurseDb.collection("admins").doc("org_b_nurse").set({
+      userId: "org_b_nurse",
+      grantedBy: "org_b_nurse",
+      createdAt: now,
+    })
+  );
+});
+
+test("Security Audit: Valid QuickDutyRepositoryExt calendar writes, logAudit parity, and legacy soft-delete succeed", async () => {
+  const nurseADb = testEnv.authenticatedContext(NURSE_A_UID, {
+    email: "nursea@personal.org",
+    email_verified: true,
+  }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // 1. Exact createQuickDuty payload (with deleted: false & published: false) + logAudit write both succeed
+  await assertSucceeds(
+    nurseADb.collection("duty_entries").doc("duty_quick_1").set({
+      rosterId: "personal_quick_2026-12",
+      nurseId: NURSE_A_UID,
+      nurseName: "Nurse A",
+      departmentId: "std_other",
+      departmentName: "Personal",
+      date: "2026-12-07",
+      monthKey: "2026-12",
+      shiftCode: "M",
+      shiftType: "MORNING",
+      startTime: "07:00",
+      endTime: "13:00",
+      durationHours: 6.0,
+      confirmationStatus: "CONFIRMED",
+      actualDutyStatus: "PLANNED",
+      isPersonalEdit: true,
+      deleted: false,
+      originalShiftCode: "M",
+      originalShiftType: "MORNING",
+      originalStartTime: "07:00",
+      originalEndTime: "13:00",
+      originalRosterRef: "Paint Mode / Quick Edit",
+      extractionConfidence: 1.0,
+      sourceCellHint: "Paint Mode / Quick Edit",
+      notes: "",
+      changeHistoryCount: 0,
+      lastChangedSummary: "",
+      published: false,
+      uploadedByUid: NURSE_A_UID,
+      reviewerUids: [NURSE_A_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    nurseADb.collection("audit_logs").doc("log_quick_1").set({
+      actorUid: NURSE_A_UID,
+      actorName: "Nurse A",
+      actorRole: "NURSE",
+      action: "QUICK_DUTY_CREATED",
+      entityType: "duty_entries",
+      entityId: "duty_quick_1",
+      previousState: "NONE",
+      newState: "2026-12-07 Morning (M)",
+      summary: "Added 2026-12-07 Morning via Paint Mode / Quick Edit",
+      adminUids: [NURSE_A_UID],
+      createdAt: now,
+    })
+  );
+
+  // 2. applyQuickDutyChange update preserving originalShiftCode + bounded changeHistoryCount succeeds
+  await assertSucceeds(
+    nurseADb.collection("duty_entries").doc("duty_quick_1").update({
+      date: "2026-12-08",
+      monthKey: "2026-12",
+      shiftCode: "E",
+      shiftType: "EVENING",
+      startTime: "13:00",
+      endTime: "19:00",
+      durationHours: 6.0,
+      confirmationStatus: "CHANGED",
+      actualDutyStatus: "COMPLETED",
+      changeHistoryCount: 1,
+      lastChangedSummary: "2026-12-07 M -> 2026-12-08 E (Completed)",
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+
+  // 3. Invalid empty shiftCode or out-of-range changeHistoryCount (> 500) is rejected by rules
+  await assertFails(
+    nurseADb.collection("duty_entries").doc("duty_quick_1").update({
+      shiftCode: "",
+      updatedAt: new Date(Date.now() - 600),
+    })
+  );
+  await assertFails(
+    nurseADb.collection("duty_entries").doc("duty_quick_1").update({
+      changeHistoryCount: 501,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 4. Hard-delete of own isPersonalEdit duty succeeds
+  await assertSucceeds(nurseADb.collection("duty_entries").doc("duty_quick_1").delete());
+
+  // 5. Official hospital roster duty: soft-delete works for personal calendar hide, hard-delete & original* mutation fail
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("duty_entries").doc("official_dec_15").set({
+      rosterId: "roster_hosp_2026-12",
+      nurseId: NURSE_A_UID,
+      nurseName: "Nurse A",
+      departmentId: "dept_icu",
+      departmentName: "ICU",
+      date: "2026-12-15",
+      monthKey: "2026-12",
+      shiftCode: "M",
+      shiftType: "MORNING",
+      startTime: "07:00",
+      endTime: "15:00",
+      durationHours: 8.0,
+      confirmationStatus: "PUBLISHED",
+      originalShiftCode: "M",
+      originalShiftType: "MORNING",
+      originalStartTime: "07:00",
+      originalEndTime: "15:00",
+      originalRosterRef: "ICU Dec Roster Row 2",
+      extractionConfidence: 0.99,
+      sourceCellHint: "R2C15",
+      notes: "",
+      changeHistoryCount: 0,
+      lastChangedSummary: "",
+      published: true,
+      uploadedByUid: ADMIN_UID,
+      reviewerUids: [SUPERVISOR_UID, NURSE_A_UID],
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  await assertFails(nurseADb.collection("duty_entries").doc("official_dec_15").delete());
+  await assertFails(
+    nurseADb.collection("duty_entries").doc("official_dec_15").update({
+      originalStartTime: "08:00",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(
+    nurseADb.collection("duty_entries").doc("official_dec_15").update({
+      deleted: true,
+      lastChangedSummary: "Removed planned duty 2026-12-15 (M)",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+});
+
 
 
