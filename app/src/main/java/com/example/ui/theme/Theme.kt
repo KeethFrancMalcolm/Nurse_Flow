@@ -77,9 +77,13 @@ val NurseFlowShapes = Shapes(
 fun NurseFlowTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
+    amoled: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val colorScheme = when {
+        amoled -> NurseFlowDarkColorScheme.copy(
+            background = androidx.compose.ui.graphics.Color.Black, surface = androidx.compose.ui.graphics.Color.Black
+        )
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)

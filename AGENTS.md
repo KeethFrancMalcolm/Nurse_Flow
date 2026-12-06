@@ -1,6 +1,6 @@
 # NurseFlow engineering instructions
 
-Read DEVELOPMENT_STATUS.md and the active checkpoint in MASTER_PLAN.md before implementation. Work on chatgpt/nurseflow-overhaul in the existing checkout. Preserve main, backup branches and user edits. Commit reviewed checkpoint changes without force-pushing or merging main. Ask the owner about material privacy, cost, architecture or product decisions.
+Read DEVELOPMENT_STATUS.md and the active part in MASTER_PLAN.md before implementation. Part 1 owns the standalone core, Part 2 owns SmartScan and connected teams, and Part 3 owns release qualification. Work on chatgpt/nurseflow-overhaul in the existing checkout. Preserve main, backup branches and user edits. Commit reviewed checkpoint changes without force-pushing or merging main. Ask the owner about material privacy, cost, architecture or product decisions.
 
 - Kotlin, Compose and Material 3 in the native app module. Keep presentation in ui, business rules in domain, persistence and provider adapters in data, and Android integration at the edges. Prefer focused Kotlin types and suspend functions or Flow. Keep Firebase types out of new domain and UI contracts. Reuse tested behavior.
 - Keep personal and team records, identities and repositories separate. Check authorization at data boundaries. Preserve identifiers, ownership and historical values. Use transactions and regression tests for migration and multi-record writes. Never discard data or silently link or upload guest records.

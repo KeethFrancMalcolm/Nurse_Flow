@@ -316,7 +316,7 @@ jobs:
 
           signing_mode = os.environ.get("SIGNING_MODE", "unknown")
           auth_ready = (signing_mode == "persistent_dev_secret") and (firebase_mode in ("verified_secret", "verified_workspace"))
-          apk_class = "auth-ready" if auth_ready else "compile-only"
+          apk_class = "auth-ready" if auth_ready else "self-managed-debug"
 
           if os.environ.get("REQUIRE_AUTH_READY", "false").lower() == "true" and not auth_ready:
               print(f"::error::require_auth_ready=true but build is not authentication-ready (signing_mode={signing_mode}, firebase_config_mode={firebase_mode}). Configure DEV_DEBUG_KEYSTORE_BASE64 and GOOGLE_SERVICES_JSON_BASE64 secrets.")
@@ -382,8 +382,8 @@ jobs:
             echo "firebase_config_mode=${FIREBASE_CONFIG_MODE}"
             echo "apk_classification=${APK_CLASS}"
             echo "apk_file=${APK_FILENAME}"
-            if [ "${APK_CLASS}" = "compile-only" ]; then
-              echo "google_signin_note=COMPILATION-ONLY APK. Opens Self-managed offline. The connected route shows the Firebase configuration diagnostic when google-services.json is absent. Configure DEV_DEBUG_KEYSTORE_BASE64 and GOOGLE_SERVICES_JSON_BASE64 for an auth-ready build."
+            if [ "${APK_CLASS}" = "self-managed-debug" ]; then
+              echo "google_signin_note=Self-managed debug APK. Opens Self-managed offline. The connected route shows the Firebase configuration diagnostic when google-services.json is absent. Configure DEV_DEBUG_KEYSTORE_BASE64 and GOOGLE_SERVICES_JSON_BASE64 for an auth-ready build."
             else
               echo "google_signin_note=Authentication-ready debug build (persistent dev keystore + validated google-services.json). Confirm SHA-1/SHA-256 fingerprint is registered in Firebase."
             fi
@@ -550,8 +550,8 @@ jobs:
             echo "- **Firebase Config Mode:** \`${FIREBASE_CONFIG_MODE}\`"
             if [ "${UPLOAD_APK_OUTCOME}" = "success" ] && [ -n "${APK_ARTIFACT_NAME}" ]; then
               echo "- **Debug APK Artifact:** AVAILABLE — \`${APK_ARTIFACT_NAME}\` (\`${APK_FILENAME}\`, classification: \`${APK_CLASS}\`)"
-              if [ "${APK_CLASS}" = "compile-only" ]; then
-                echo "  - *Auth Notice:* **Compilation-only APK.** Opens Self-managed offline. The connected route shows the Firebase configuration diagnostic when its configuration is missing. Auth-ready CI builds require both \`DEV_DEBUG_KEYSTORE_BASE64\` and \`GOOGLE_SERVICES_JSON_BASE64\`."
+              if [ "${APK_CLASS}" = "self-managed-debug" ]; then
+                echo "  - *Auth Notice:* **Self-managed debug APK.** Opens Self-managed offline. The connected route shows the Firebase configuration diagnostic when its configuration is missing. Auth-ready CI builds require both \`DEV_DEBUG_KEYSTORE_BASE64\` and \`GOOGLE_SERVICES_JSON_BASE64\`."
               else
                 echo "  - *Auth Notice:* **Authentication-ready APK** (persistent dev keystore + validated \`google-services.json\`). The connected login screen is checked by the API 34 smoke job when that job runs."
               fi

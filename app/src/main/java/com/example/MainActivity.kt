@@ -84,7 +84,7 @@ import com.example.ui.screens.ProfileAndAdminScreen
 import com.example.ui.screens.RosterScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.NurseFlowTheme
-import com.example.ui.guest.SelfManagedRoot
+import com.example.ui.personal.SelfManagedWorkspace
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -108,9 +108,7 @@ class MainActivity : ComponentActivity() {
             var cloudBootstrap by remember { mutableStateOf<FirebaseBootstrapState?>(null) }
             val openCloud = { cloudBootstrap = initializeFirebaseSafely(this, intent) }
             when (val current = cloudBootstrap) {
-                null -> NurseFlowTheme {
-                    SelfManagedRoot(guestSession, onOpenCloud = openCloud)
-                }
+                null -> SelfManagedWorkspace(guestSession, onOpenCloud = openCloud)
                 else -> {
                     BackHandler { cloudBootstrap = null }
                     CloudRoot(current, onRetry = openCloud)

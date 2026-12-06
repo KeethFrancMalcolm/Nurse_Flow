@@ -1,0 +1,9 @@
+# ADR 0002 — Part 1 personal persistence
+
+The standalone workspace resolves a random installation ID from no-backup storage. The optional legacy connected route keeps its own Firebase session and never receives personal Room records. Startup reads the local settings and records and presents a recoverable error if either store fails.
+
+Room schema 1 uses a composite owner and record key. The payload stores typed, versioned-at-the-schema-boundary records with shift snapshots, duty revisions, overtime, leave, holidays, definitions and paint drafts. DAO access and mutations use the owner's composite key. Draft strokes, undo/redo and saving into the roster are transactional. DataStore preferences share the same installation namespace. The database and preferences use no-backup storage. User-selected exports provide a separate transfer boundary. WorkManager checks upcoming local shifts within the selected reminder window and suppresses quiet-hour reminders.
+
+Backup v1 checks SHA-256, record identities, computed totals and record validity. Restore previews and merges missing records into the currently active installation after confirmation. Legacy v2 import conservatively recognizes personal roster IDs and requires compatible original times and totals. Source files and cloud records stay intact. Ambiguous or incomplete legacy data stays in its original file. XLSX and CSV imports use known shift definitions and date/shift columns, then allow duty edits in the preview. Images and PDFs are manual-entry references. Optional cloud linking and full OCR are Part 2.
+
+The local record schema has no destructive migration fallback. Subsequent schema changes must ship explicit migrations and tests against the exported schema. Imported record keys and historical intervals should remain stable.

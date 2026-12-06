@@ -1,0 +1,19 @@
+# Part 1 defect register
+
+The supplied screenshots illustrate desired styling. They do not show NurseFlow failures. No separate Review Phase 1A conversation, device trace or attached error report was available in this session. The entries below distinguish reproducible source behavior, prior reported results and outstanding device evidence.
+
+| Problem and reproduction | Expected and observed behavior | Root cause and implementation | Regression evidence |
+| --- | --- | --- | --- |
+| Start without a Firebase project or account. | Legacy startup required the connected path. Phase 1A opened a minimal guest screen with an ID and date. Personal work requires a complete workspace. | MainActivity routes to SelfManagedWorkspace, backed by installation identity, Room and DataStore. The Firebase diagnostic remains inside the explicit connected route. | Guest identity tests on API 24/25. Onboarding and launcher/device smoke configured in CI. App startup on an actual device remains pending. |
+| Enter duties, switch dates, leave the screen and reopen. | Phase 1A exposed no local editing or record persistence. | Owner-keyed Room rows and observable DAO updates feed the calendar, painter, reports and dashboard. Duty revisions and historical times persist with the record. | Room mutation and reopen tests, including restoring the draft and isolating a second owner. UI gestures and restart still need device exercise. |
+| Combine shifts or schedule overnight across month end. | Period totals must only include time that falls within the selected period and avoid double-counting overlap. | PersonalRecords snapshots each interval, merges overlapping intervals and clips to the selected roster period. Overtime has separate private entries. | Synthetic combined, overnight, overlap and 21st-to-20th fixtures. |
+| Review legacy compatibility on API 24/25. | The original lint report found 204 java.time errors. Phase 1A introduced desugaring. | The Part 1 build retains desugaring and minSdk 24. | Verify final lint report and APK manifest. API-specific Robolectric checks cover basic identity/date behavior. |
+| Restore an old file or repeat an import. | Existing records should be preserved, and ambiguous records should remain in source files. | PersonalDocuments verifies archive integrity, duration totals and owner provenance. Legacy import only accepts explicitly private, unambiguous fixtures with matching hours. Room merges missing keys atomically. No legacy data is changed. | Archive tamper, legacy filtering and duplicate merge tests. Live legacy Firebase import remains unverified. |
+| Install over an existing app. | Update depends on the same package and signing certificate and a compatible version code. | Application ID and existing development keystore path are retained. No installed-device signing certificate was supplied for comparison. | Local APK signature check. Physical update installation remains pending. |
+
+## Physical-device checklist
+
+1. Compare signing certificates before updating. If the installed APK uses a different certificate, keep that installation, export its legacy backup and test the new APK on a spare device or isolated Android profile. Retain the original export and compare import counts and verified duty time before relying on the new copy.
+2. In airplane mode, finish onboarding and add a morning-plus-evening duty, a night duty over a month boundary, overnight overtime and multi-day leave. Verify Home, Calendar and Records update immediately.
+3. Paint a drag stroke spanning several dates, undo and redo it, return to the calendar and reopen Paint Mode. Force-stop and reopen the app, verify the draft and save it. Check the saved dates and totals.
+4. Change theme, configure a reminder and edit profile. Export CSV, JSON, PDF and a local backup. Preview a restore twice and check that it adds no duplicates. Open Connected only with an approved test project.

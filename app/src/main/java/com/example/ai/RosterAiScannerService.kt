@@ -490,8 +490,9 @@ class RosterAiScannerService(
                 val count = min(renderer.pageCount, maxPages)
                 for (i in 0 until count) {
                     renderer.openPage(i).use { page ->
-                        val width = (page.width * 2).coerceIn(600, 1800)
-                        val height = (page.height * 2).coerceIn(600, 2400)
+                        val scale = min(2f, 1200f / max(page.width, page.height))
+                        val width = (page.width * scale).toInt().coerceAtLeast(1)
+                        val height = (page.height * scale).toInt().coerceAtLeast(1)
                         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                         Canvas(bmp).drawColor(Color.WHITE)
                         page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -527,16 +528,29 @@ class RosterAiScannerService(
 
         resolver.openInputStream(uri)?.use { input ->
             ZipInputStream(input).use { zip ->
+                var expandedBytes = 0
+                var entries = 0
+                val buffer = ByteArray(8192)
                 var entry = zip.nextEntry
                 while (entry != null) {
+                    require(++entries <= 1024) { "Workbook contains too many entries." }
                     val name = entry.name
-                    when {
-                        name == "xl/sharedStrings.xml" -> sharedStrings.addAll(parseSharedStrings(zip.readBytes()))
-                        name == "xl/workbook.xml" -> workbookXml = zip.readBytes()
-                        name == "xl/_rels/workbook.xml.rels" -> relsXml = zip.readBytes()
-                        name.startsWith("xl/worksheets/") && name.endsWith(".xml") -> {
-                            worksheets[name] = zip.readBytes()
-                        }
+                    val keep = name in setOf("xl/sharedStrings.xml", "xl/workbook.xml", "xl/_rels/workbook.xml.rels") ||
+                        name.startsWith("xl/worksheets/") && name.endsWith(".xml")
+                    val output = if (keep) java.io.ByteArrayOutputStream() else null
+                    while (true) {
+                        val count = zip.read(buffer)
+                        if (count < 0) break
+                        expandedBytes += count
+                        require(expandedBytes <= 16 * 1024 * 1024) { "Workbook is too large to open safely." }
+                        output?.write(buffer, 0, count)
+                    }
+                    val bytes = output?.toByteArray()
+                    if (bytes != null) when (name) {
+                        "xl/sharedStrings.xml" -> sharedStrings.addAll(parseSharedStrings(bytes))
+                        "xl/workbook.xml" -> workbookXml = bytes
+                        "xl/_rels/workbook.xml.rels" -> relsXml = bytes
+                        else -> worksheets[name] = bytes
                     }
                     zip.closeEntry()
                     entry = zip.nextEntry
@@ -677,7 +691,7 @@ class RosterAiScannerService(
                             raw
                         }
                         if (resolved.isNotBlank()) {
-                            rowCells.add("$currentCellRef=$resolved")
+                            rowCells.add("$currentCellRef=${resolved.replace('\n', ' ').replace('\r', ' ')}")
                         }
                     }
                     "row" -> {

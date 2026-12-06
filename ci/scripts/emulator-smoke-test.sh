@@ -121,12 +121,12 @@ assert_phase() {
     echo "[${phase_name}] Verified FirebaseApp initialized and Login screen rendered."
   else
     if ! grep -q "FirebaseBootstrap: Missing Firebase configuration" "$log_file"; then
-      echo "::error::[${phase_name}] Expected controlled FirebaseBootstrap missing-configuration log on compile-only build."
+      echo "::error::[${phase_name}] Expected controlled FirebaseBootstrap missing-configuration log on an APK without Firebase configuration."
       cat "$log_file"
       exit 1
     fi
     if ! grep -q "Firebase Configuration Required" "$ui_xml"; then
-      echo "::error::[${phase_name}] Expected controlled 'Firebase Configuration Required' diagnostic screen on compile-only build."
+      echo "::error::[${phase_name}] Expected controlled 'Firebase Configuration Required' diagnostic screen on an APK without Firebase configuration."
       exit 1
     fi
     echo "[${phase_name}] Verified controlled Firebase Configuration Diagnostic screen rendered without crashing."
@@ -148,23 +148,37 @@ set_airplane_mode() {
   test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = "$state"
 }
 
-open_connected_workspace() {
-  local x y
-  read -r x y < <(python3 - "$UI_DIR/ui-guest_restart.xml" <<'PYTHON'
+tap_text() {
+  local label="$1" x y point
+  for attempt in 1 2 3; do
+    dump_ui_hierarchy "$UI_DIR/tap.xml"
+    if point=$(python3 - "$UI_DIR/tap.xml" "$label" <<'PYTHON'
 import re
 import sys
 import xml.etree.ElementTree as ET
 
 for node in ET.parse(sys.argv[1]).iter("node"):
-    if node.get("text") == "Open connected workspace":
-        left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds", "")))
-        print((left + right) // 2, (top + bottom) // 2)
-        break
+    text = node.get("text", "")
+    if text == sys.argv[2] or text.startswith(sys.argv[2] + ",") or sys.argv[2] in text.splitlines():
+        bounds = list(map(int, re.findall(r"\d+", node.get("bounds", ""))))
+        if len(bounds) == 4 and bounds[2] > bounds[0] and bounds[3] > bounds[1]:
+            print((bounds[0] + bounds[2]) // 2, (bounds[1] + bounds[3]) // 2)
+            break
 else:
-    sys.exit("Connected workspace button missing")
+    sys.exit(1)
 PYTHON
-  )
-  adb shell input tap "$x" "$y"
+    ); then
+      read -r x y <<< "$point"
+      adb shell input tap "$x" "$y"
+      return
+    fi
+    local screen_height
+    screen_height=$(adb shell wm size | tail -1 | sed -E 's/.*x([0-9]+).*/\1/' | tr -d '\r')
+    [[ "$screen_height" =~ ^[0-9]+$ ]]
+    adb shell input swipe 180 "$((screen_height * 7 / 10))" 180 "$((screen_height * 3 / 10))" 300
+  done
+  echo "::error::Could not find expected control $label."
+  return 1
 }
 
 wait_for_boot
@@ -191,6 +205,7 @@ adb shell svc wifi disable
 adb shell svc data disable
 adb logcat -c
 adb shell am start -W -n "$ACTIVITY_COMPONENT"
+tap_text "Continue"
 assert_phase guest_cold_launch guest
 first_owner=$(adb shell run-as "$PACKAGE_ID" cat no_backup/guest-owner-id | tr -d '\r')
 if ! [[ "$first_owner" =~ ^[a-f0-9-]{36}$ ]]; then
@@ -216,7 +231,8 @@ else
   adb shell svc wifi enable
   adb shell svc data enable
   adb logcat -c
-  open_connected_workspace
+  tap_text "Profile"
+  tap_text "Connected workspace"
   assert_phase cloud_entry cloud
   if [ "$EXPECT_LOGIN" = "true" ]; then
     echo "cloud_screen=configured_login" >> "$SUMMARY_FILE"

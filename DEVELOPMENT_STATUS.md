@@ -1,5 +1,29 @@
 # Development status
 
+## Part 1 standalone rebuild
+
+Branch: `chatgpt/nurseflow-overhaul`. Started from the latest local Phase 1A checkpoint `bed94ad441d1d8e8ac9907fe11f8fad03cb9e7a1`.
+
+- Added the native Self-managed workspace and first-run setup with Home, Calendar, Records and Profile. It starts with local identity, Room and DataStore and keeps the legacy connected route explicit.
+- Added manual duties, multi-shift snapshots, holidays, change history, overtime, leave balances and planned leave, durable painting with undo/redo, local profile and appearance settings, and WorkManager reminders.
+- Added period reports and CSV, JSON and PDF export, a checked local record backup with merge-only restore, conservative legacy backup import, structured CSV/XLSX preview with duty correction, and manual photo/PDF reference viewing.
+- Applied the supplied Orion references to NurseFlow's navigation pill, tonal hierarchy, grouped controls and icon tiles. See the design system and the Part 1 defect register.
+
+### Build and verification
+
+- `:app:testDebugUnitTest` passed all 29 Kotlin and Robolectric tests. Room recreation, owner isolation, DataStore settings, paint transactions and undo/redo, overnight totals, backup integrity, merge deduplication and structured import were exercised with synthetic fixtures.
+- Firestore emulator rules passed 16 tests using the existing demo project. No production writes occurred.
+- `:app:assembleDebug` and `:app:lintDebug` passed. Lint reported 0 errors and 53 warnings with checks active. A Kotlin lint analyzer crash was resolved by replacing painter local function references with typed callbacks.
+- Updated smoke assertions passed five simulated ADB scenarios, including first-run onboarding and force-stop owner checks. These were shell tests.
+- APK: NurseFlow 2.0.0, version code 2, `com.aistudio.nurseflow.vrktqm`, minSdk 24, Self-managed debug, 32,771,149 bytes. Signature verified with the retained local development certificate. SHA-256 `e186fc0a9cc7169a9dd91095b5e5f47449979ba517656356656f448a4d953a8b`.
+- Workspace artifact: `/workspace/shared/downloads/NurseFlow-2.0.0-Part1-debug.apk`. A hosted run needs a published workflow ref. The revision is local under the preceding no-push instruction.
+
+### Verification boundaries
+
+The cloud runner has no KVM or attached Android device. Real guest onboarding and relaunch, painter gestures, reminder delivery, update install and connected login remain pending on Android devices. The earlier main run is unrelated to Part 1 device verification. No separate NurseFlow error logs or prior Review Phase 1A conversation were available. The provided images were design references.
+
+The legacy archive adapter imports verified personal duty rows. Legacy overtime entries lacking original times, ambiguous official entries and incomplete records stay in their source files. Live legacy Firebase migration remains unverified. Local backup contains record data, across installations with explicit consent. It leaves app preferences and transient painter state on their current installation. Work-managed feature expansion, account linking and OCR recognition are reserved for Part 2.
+
 ## Phase 1A implementation checkpoint
 
 Branch: `chatgpt/nurseflow-overhaul`, starting at `7ef6ac287ee5fcc588c3d7fc84449ca0a888e280`. This checkpoint is local.

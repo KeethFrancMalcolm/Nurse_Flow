@@ -40,6 +40,14 @@ Home prioritizes today's and next duty, roster period, monthly hours, overtime, 
 
 Profile includes avatar, name, designation, optional professional details, workspace switcher, edit profile, settings, reports/exports, backup/restore, help, about and sign-out where applicable. Settings group Calendar and duties, Look and feel, Notifications and reminders, Smart scanner, Data and backup, Account and privacy, Workspace and teams, Help and support. Use hierarchy and useful shortcuts, add search when justified, and remove duplicate or inactive controls.
 
+## Delivery strategy
+
+1. **Part 1 — Standalone core.** Ship an installable native APK with independent personal startup, Room and DataStore, Material 3 styling, calendar and durable painting, overtime, leave, records, reports, settings and local backup. Preserve the legacy connected route. Verify data and build behavior with synthetic examples and report unavailable device checks explicitly.
+2. **Part 2 — SmartScan and teams.** Complete offline recognition, consent-gated cloud assistance, account linking, optional cloud backup, team management and official approvals. Evaluate cloud providers before changing backend architecture.
+3. **Part 3 — Release qualification.** Finish integration and migration verification, harden security, refine motion and accessibility, validate performance and device coverage, and prepare production release.
+
+The roadmap below records the individual technical phases that inform these delivery parts.
+
 ## Roadmap and acceptance
 
 | Phase | Scope and acceptance |
