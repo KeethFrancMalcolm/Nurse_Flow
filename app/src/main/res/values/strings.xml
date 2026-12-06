@@ -1,3 +1,9 @@
 <resources>
     <string name="app_name">NurseFlow</string>
+    <string name="self_managed_title">Self-managed</string>
+    <string name="guest_loading">Opening this workspace…</string>
+    <string name="guest_storage_error">Could not open this workspace on your device.</string>
+    <string name="guest_retry">Try again</string>
+    <string name="guest_period">Current roster period: %1$s</string>
+    <string name="open_connected_workspace">Open connected workspace</string>
 </resources>

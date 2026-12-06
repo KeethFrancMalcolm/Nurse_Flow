@@ -204,7 +204,7 @@ jobs:
           else
             echo "decoded_from_secret=false" >> "$GITHUB_OUTPUT"
             echo "firebase_config_present=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::GOOGLE_SERVICES_JSON_BASE64 secret is not configured and app/google-services.json is absent. Build will proceed in compilation-only mode; app will display a controlled Firebase diagnostic screen instead of crashing."
+            echo "::warning::GOOGLE_SERVICES_JSON_BASE64 secret is not configured and app/google-services.json is absent. Build will proceed in compilation-only mode; the connected route will display the Firebase configuration diagnostic."
           fi
 
       - name: Verify pull_request Firebase isolation (zero secrets accessed)
@@ -383,7 +383,7 @@ jobs:
             echo "apk_classification=${APK_CLASS}"
             echo "apk_file=${APK_FILENAME}"
             if [ "${APK_CLASS}" = "compile-only" ]; then
-              echo "google_signin_note=COMPILATION-ONLY APK. Launches into controlled Firebase diagnostic screen when google-services.json is absent. Configure DEV_DEBUG_KEYSTORE_BASE64 and GOOGLE_SERVICES_JSON_BASE64 for an auth-ready build."
+              echo "google_signin_note=COMPILATION-ONLY APK. Opens Self-managed offline. The connected route shows the Firebase configuration diagnostic when google-services.json is absent. Configure DEV_DEBUG_KEYSTORE_BASE64 and GOOGLE_SERVICES_JSON_BASE64 for an auth-ready build."
             else
               echo "google_signin_note=Authentication-ready debug build (persistent dev keystore + validated google-services.json). Confirm SHA-1/SHA-256 fingerprint is registered in Firebase."
             fi
@@ -442,7 +442,11 @@ jobs:
           fi
 
   android-emulator-smoke-test:
-    name: Android Emulator Startup Smoke Test
+    name: Android Startup Smoke (API ${{ matrix.api }})
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [24, 25, 34]
     runs-on: ubuntu-latest
     needs:
       - android-unit-lint-apk
@@ -470,12 +474,13 @@ jobs:
       - name: Run Android Emulator cold launch, UI & restart smoke test
         env:
           APK_FILENAME: ${{ needs.android-unit-lint-apk.outputs.apk_filename }}
+          EXPECTED_DEVICE_API: ${{ matrix.api }}
           FIREBASE_CONFIG_MODE: ${{ needs.android-unit-lint-apk.outputs.firebase_config_mode }}
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK root is required}}"
           export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/platform-tools:$SDK_ROOT/emulator:$PATH"
-          SYSTEM_IMAGE="system-images;android-34;google_apis;x86_64"
+          SYSTEM_IMAGE="system-images;android-$EXPECTED_DEVICE_API;google_apis;x86_64"
           sdkmanager --sdk_root="$SDK_ROOT" --install platform-tools emulator "$SYSTEM_IMAGE"
           printf 'no\n' | avdmanager create avd --name nurseflow-ci --package "$SYSTEM_IMAGE" --device pixel_6
 
@@ -485,13 +490,15 @@ jobs:
             -partition-size 4096 > "$RUNNER_TEMP/nurseflow-emulator.log" 2>&1 &
           emulator_pid=$!
           trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
-          bash ci/scripts/emulator-smoke-test.sh "downloaded-apk/$APK_FILENAME" "$FIREBASE_CONFIG_MODE"
+          SMOKE_SCOPE=guest-only
+          if [[ "$EXPECTED_DEVICE_API" == 34 ]]; then SMOKE_SCOPE=all; fi
+          bash ci/scripts/emulator-smoke-test.sh "downloaded-apk/$APK_FILENAME" "$FIREBASE_CONFIG_MODE" "$SMOKE_SCOPE"
 
       - name: Upload sanitized emulator smoke test report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nurseflow-emulator-smoke-report-${{ github.sha }}
+          name: nurseflow-emulator-smoke-report-api-${{ matrix.api }}-${{ github.sha }}
           path: build-artifacts/smoke-report/
           if-no-files-found: ignore
           retention-days: 7
@@ -524,32 +531,29 @@ jobs:
           UPLOAD_LINT_OUTCOME: ${{ needs.android-unit-lint-apk.outputs.upload_lint_outcome || 'not_run' }}
         run: |
           set -euo pipefail
-          if [ "${FIRESTORE_RESULT}" = "success" ] && [ "${UNIT_OUTCOME}" = "success" ] && [ "${LINT_OUTCOME}" = "success" ] && [ "${UPLOAD_APK_OUTCOME}" = "success" ] && [ "${SMOKE_RESULT}" = "success" ] && [ "${APK_CLASS}" = "auth-ready" ]; then
-            VERIFICATION_LABEL="FULLY VERIFIED & RUNTIME-VERIFIED (Firestore + Unit + Lint + Emulator Smoke Passed, Auth-Ready APK)"
-          elif [ "${FIRESTORE_RESULT}" = "success" ] && [ "${UNIT_OUTCOME}" = "success" ] && [ "${UPLOAD_APK_OUTCOME}" = "success" ] && [ "${SMOKE_RESULT}" = "success" ] && [ "${APK_CLASS}" = "auth-ready" ]; then
-            VERIFICATION_LABEL="RUNTIME-VERIFIED (NOT FULLY VERIFIED — baseline Android Lint outcome: ${LINT_OUTCOME}; auth-ready startup & Login screen passed)"
-          elif [ "${FIRESTORE_RESULT}" = "success" ] && [ "${UNIT_OUTCOME}" = "success" ] && [ "${UPLOAD_APK_OUTCOME}" = "success" ] && [ "${SMOKE_RESULT}" = "success" ]; then
-            VERIFICATION_LABEL="COMPILE-ONLY DIAGNOSTIC-VERIFIED (NOT auth-ready / NOT fully verified — controlled diagnostic screen passed; lint: ${LINT_OUTCOME})"
+          if [ "$SMOKE_RESULT" = success ]; then
+            VERIFICATION_LABEL="Offline guest launch, roster period and owner persistence passed on API 24, 25 and 34. Connected entry screen passed on API 34."
           else
-            VERIFICATION_LABEL="FAILED / NOT RUNTIME-VERIFIED (Firestore: ${FIRESTORE_RESULT}; Unit: ${UNIT_OUTCOME}; APK upload: ${UPLOAD_APK_OUTCOME}; Emulator smoke: ${SMOKE_RESULT})"
+            VERIFICATION_LABEL="Startup smoke matrix outcome: $SMOKE_RESULT. See the API-specific jobs for device evidence."
           fi
 
           {
-            echo "## NurseFlow Checkpoint 2A-0 CI & Runtime Verification Summary"
+            echo "## NurseFlow CI and runtime verification"
             echo "- **Commit SHA:** \`${GITHUB_SHA}\`"
-            echo "- **Overall Status:** **${VERIFICATION_LABEL}**"
+            echo "- **Startup Verification:** **${VERIFICATION_LABEL}**"
             echo "- **Firestore Security Rules Tests:** \`${FIRESTORE_RESULT}\`"
             echo "- **Kotlin Unit & Robolectric Tests:** \`${UNIT_OUTCOME}\`"
-            echo "- **Android Lint (Baseline Report):** \`${LINT_OUTCOME}\` — ${LINT_COUNTS}"
+            echo "- **Android Lint:** \`${LINT_OUTCOME}\` — ${LINT_COUNTS}"
             echo "- **Android Emulator Startup Smoke Test:** \`${SMOKE_RESULT}\`"
+            echo "- **Interactive Google OAuth:** Not exercised by CI."
             echo "- **Debug Signing Mode:** \`${SIGNING_MODE}\`"
             echo "- **Firebase Config Mode:** \`${FIREBASE_CONFIG_MODE}\`"
             if [ "${UPLOAD_APK_OUTCOME}" = "success" ] && [ -n "${APK_ARTIFACT_NAME}" ]; then
               echo "- **Debug APK Artifact:** AVAILABLE — \`${APK_ARTIFACT_NAME}\` (\`${APK_FILENAME}\`, classification: \`${APK_CLASS}\`)"
               if [ "${APK_CLASS}" = "compile-only" ]; then
-                echo "  - *Auth Notice:* **Compilation-only APK.** Displays controlled Firebase Configuration Diagnostic screen until both \`DEV_DEBUG_KEYSTORE_BASE64\` and \`GOOGLE_SERVICES_JSON_BASE64\` are configured."
+                echo "  - *Auth Notice:* **Compilation-only APK.** Opens Self-managed offline. The connected route shows the Firebase configuration diagnostic when its configuration is missing. Auth-ready CI builds require both \`DEV_DEBUG_KEYSTORE_BASE64\` and \`GOOGLE_SERVICES_JSON_BASE64\`."
               else
-                echo "  - *Auth Notice:* **Authentication-ready APK** (persistent dev keystore + validated \`google-services.json\`). Startup & Login screen verified in emulator; complete interactive Google Sign-In verification on a physical device with registered SHA-1/SHA-256."
+                echo "  - *Auth Notice:* **Authentication-ready APK** (persistent dev keystore + validated \`google-services.json\`). The connected login screen is checked by the API 34 smoke job when that job runs."
               fi
             else
               echo "- **Debug APK Artifact:** **NONE** (assembly: \`${ASSEMBLE_OUTCOME}\`, upload: \`${UPLOAD_APK_OUTCOME}\`)"

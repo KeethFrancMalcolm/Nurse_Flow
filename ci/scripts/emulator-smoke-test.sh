@@ -3,7 +3,7 @@ set -euo pipefail
 
 PACKAGE_ID="com.aistudio.nurseflow.vrktqm"
 ACTIVITY_COMPONENT="${PACKAGE_ID}/com.example.MainActivity"
-APK_PATH="${1:?Usage: emulator-smoke-test.sh <apk-path> <firebase-config-mode>}"
+APK_PATH="${1:?Usage: emulator-smoke-test.sh <apk-path> <firebase-config-mode> [guest-only|all]}"
 FIREBASE_CONFIG_MODE="${2:-missing_secret}"
 REPORT_DIR="build-artifacts/smoke-report"
 
@@ -16,7 +16,11 @@ if [ ! -f "$APK_PATH" ]; then
 fi
 
 UI_DIR=$(mktemp -d)
-trap 'rm -rf "$UI_DIR"' EXIT
+cleanup() {
+  adb shell rm -f /sdcard/nurseflow-smoke.xml >/dev/null 2>&1 || true
+  rm -rf "$UI_DIR"
+}
+trap cleanup EXIT
 
 EXPECT_LOGIN="false"
 if [ "$FIREBASE_CONFIG_MODE" = "verified_secret" ] || [ "$FIREBASE_CONFIG_MODE" = "verified_workspace" ]; then
@@ -49,9 +53,9 @@ dump_ui_hierarchy() {
   local attempt=0
   while [ "$attempt" -lt 4 ]; do
     attempt=$((attempt + 1))
-    adb shell rm -f /sdcard/window_dump.xml >/dev/null 2>&1 || true
-    if adb shell uiautomator dump /sdcard/window_dump.xml >/dev/null 2>&1; then
-      if adb shell cat /sdcard/window_dump.xml > "$out_xml" 2>/dev/null && [ -s "$out_xml" ]; then
+    adb shell rm -f /sdcard/nurseflow-smoke.xml >/dev/null 2>&1 || true
+    if adb shell uiautomator dump /sdcard/nurseflow-smoke.xml >/dev/null 2>&1; then
+      if adb shell cat /sdcard/nurseflow-smoke.xml > "$out_xml" 2>/dev/null && [ -s "$out_xml" ]; then
         return 0
       fi
     fi
@@ -61,14 +65,12 @@ dump_ui_hierarchy() {
   return 1
 }
 
-assert_launch_and_ui() {
-  local phase_name="$1"
+assert_phase() {
+  local phase_name="$1" expected="$2"
   local ui_xml="${UI_DIR}/ui-${phase_name}.xml"
   local log_file="${REPORT_DIR}/logcat-${phase_name}.txt"
 
   echo "=== Smoke Phase: ${phase_name} ==="
-  adb logcat -c
-  adb shell am start -W -n "$ACTIVITY_COMPONENT"
   sleep 6
 
   local pid
@@ -95,7 +97,14 @@ assert_launch_and_ui() {
 
   dump_ui_hierarchy "$ui_xml"
 
-  if [ "$EXPECT_LOGIN" = "true" ]; then
+  if [ "$expected" = "guest" ]; then
+    if ! grep -q 'text="Self-managed"' "$ui_xml" ||
+       ! grep -q 'text="Current roster period:' "$ui_xml" ||
+       grep -q 'FirebaseBootstrap:' "$log_file"; then
+      echo "::error::Expected the guest workspace and roster period before Firebase initialization."
+      exit 1
+    fi
+  elif [ "$EXPECT_LOGIN" = "true" ]; then
     if ! grep -q "FirebaseBootstrap: FirebaseApp initialized" "$log_file"; then
       echo "::error::[${phase_name}] Expected FirebaseBootstrap initialization confirmation in logcat for configured build."
       cat "$log_file"
@@ -123,38 +132,97 @@ assert_launch_and_ui() {
     echo "[${phase_name}] Verified controlled Firebase Configuration Diagnostic screen rendered without crashing."
   fi
 
-  echo "${phase_name}_pid=${pid}" >> "$SUMMARY_FILE"
   echo "${phase_name}_status=PASS" >> "$SUMMARY_FILE"
 }
 
-wait_for_boot
+set_airplane_mode() {
+  local mode="$1" state="$2"
+  if ! adb shell cmd connectivity airplane-mode "$mode" >/dev/null 2>&1 ||
+     [ "$(adb shell settings get global airplane_mode_on | tr -d '\r')" != "$state" ]; then
+    adb shell settings put global airplane_mode_on "$state"
+    local enabled=false
+    if [ "$state" = 1 ]; then enabled=true; fi
+    # Older Google APIs images allow the protected broadcast through the root emulator shell.
+    adb shell su 0 am broadcast -a android.intent.action.AIRPLANE_MODE --ez state "$enabled"
+  fi
+  test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = "$state"
+}
 
+open_connected_workspace() {
+  local x y
+  read -r x y < <(python3 - "$UI_DIR/ui-guest_restart.xml" <<'PYTHON'
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+for node in ET.parse(sys.argv[1]).iter("node"):
+    if node.get("text") == "Open connected workspace":
+        left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds", "")))
+        print((left + right) // 2, (top + bottom) // 2)
+        break
+else:
+    sys.exit("Connected workspace button missing")
+PYTHON
+  )
+  adb shell input tap "$x" "$y"
+}
+
+wait_for_boot
+device_api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+[[ "$device_api" =~ ^[0-9]+$ ]]
+if [[ -n "${EXPECTED_DEVICE_API:-}" && "$device_api" != "$EXPECTED_DEVICE_API" ]]; then
+  echo "::error::The emulator API does not match the requested API."
+  exit 1
+fi
 {
-  echo "package_id=${PACKAGE_ID}"
-  echo "firebase_config_mode=${FIREBASE_CONFIG_MODE}"
-  echo "expected_mode=$([ "$EXPECT_LOGIN" = "true" ] && echo "firebase_initialized_login_screen" || echo "controlled_diagnostic_screen")"
+  echo "device_api=$device_api"
+  echo "apk_sha256=$(sha256sum "$APK_PATH" | cut -d ' ' -f 1)"
+  echo "firebase_config_mode=$FIREBASE_CONFIG_MODE"
+  echo "interactive_oauth=NOT_EXERCISED"
 } > "$SUMMARY_FILE"
 
-echo "=== Clean APK Installation ==="
 adb uninstall "$PACKAGE_ID" >/dev/null 2>&1 || true
 adb install -r -g "$APK_PATH"
 adb shell pm path "$PACKAGE_ID"
 echo "install_status=PASS" >> "$SUMMARY_FILE"
 
-# Launch 1: Cold startup
-assert_launch_and_ui "cold_launch_1"
-
-# Launch 2: Force-stop and process restart
-echo "=== Force-Stopping and Restarting Application ==="
-adb shell am force-stop "$PACKAGE_ID"
-sleep 2
-assert_launch_and_ui "cold_restart_2"
-
-if [ "$EXPECT_LOGIN" = "true" ]; then
-  echo "auth_verification_note=Startup, FirebaseApp initialization, Login screen render, and process restart verified. Interactive Google OAuth completion still requires physical-device testing with registered SHA-1/SHA-256." >> "$SUMMARY_FILE"
-else
-  echo "auth_verification_note=Compile-only APK verified to render controlled diagnostic screen without crashing. Not authentication-ready." >> "$SUMMARY_FILE"
+set_airplane_mode enable 1
+adb shell svc wifi disable
+adb shell svc data disable
+adb logcat -c
+adb shell am start -W -n "$ACTIVITY_COMPONENT"
+assert_phase guest_cold_launch guest
+first_owner=$(adb shell run-as "$PACKAGE_ID" cat no_backup/guest-owner-id | tr -d '\r')
+if ! [[ "$first_owner" =~ ^[a-f0-9-]{36}$ ]]; then
+  echo "::error::Guest owner ID is absent or invalid."
+  exit 1
 fi
 
-echo "=== Android Emulator Startup Smoke Test PASSED ==="
+adb shell am force-stop "$PACKAGE_ID"
+adb logcat -c
+adb shell am start -W -n "$ACTIVITY_COMPONENT"
+assert_phase guest_restart guest
+restarted_owner=$(adb shell run-as "$PACKAGE_ID" cat no_backup/guest-owner-id | tr -d '\r')
+if [[ "$first_owner" != "$restarted_owner" ]]; then
+  echo "::error::Guest owner ID changed after force-stop."
+  exit 1
+fi
+echo "guest_owner_persistence=PASS" >> "$SUMMARY_FILE"
+
+if [ "${3:-all}" = "guest-only" ]; then
+  echo "cloud_entry=NOT_EXERCISED" >> "$SUMMARY_FILE"
+else
+  set_airplane_mode disable 0
+  adb shell svc wifi enable
+  adb shell svc data enable
+  adb logcat -c
+  open_connected_workspace
+  assert_phase cloud_entry cloud
+  if [ "$EXPECT_LOGIN" = "true" ]; then
+    echo "cloud_screen=configured_login" >> "$SUMMARY_FILE"
+  else
+    echo "cloud_screen=configuration_diagnostic" >> "$SUMMARY_FILE"
+  fi
+fi
+
 cat "$SUMMARY_FILE"

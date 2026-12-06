@@ -46,7 +46,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,12 +55,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.RosterAiScannerService
 import com.example.data.NurseFlowRepository
+import com.example.data.local.InstallationGuestSession
 import com.example.firebase.FirebaseBootstrapState
 import com.example.firebase.initializeFirebaseSafely
 import com.example.model.OperatingMode
@@ -82,8 +84,10 @@ import com.example.ui.screens.ProfileAndAdminScreen
 import com.example.ui.screens.RosterScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.NurseFlowTheme
+import com.example.ui.guest.SelfManagedRoot
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 
 enum class NurseFlowDestination(val label: String, val icon: ImageVector) {
@@ -99,25 +103,17 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
-        // Mandatory: verify and initialize Firebase & App Check BEFORE any Auth, Firestore, or AI access.
-        val initialBootstrapState = initializeFirebaseSafely(this, intent)
-
+        val guestSession = InstallationGuestSession(applicationContext.noBackupFilesDir)
         setContent {
-            var bootstrapState by remember { mutableStateOf(initialBootstrapState) }
-            when (val current = bootstrapState) {
-                is FirebaseBootstrapState.ConfigurationMissing -> {
-                    NurseFlowTheme {
-                        FirebaseConfigDiagnosticScreen(
-                            state = current,
-                            onRetry = {
-                                bootstrapState = initializeFirebaseSafely(this, intent)
-                            }
-                        )
-                    }
+            var cloudBootstrap by remember { mutableStateOf<FirebaseBootstrapState?>(null) }
+            val openCloud = { cloudBootstrap = initializeFirebaseSafely(this, intent) }
+            when (val current = cloudBootstrap) {
+                null -> NurseFlowTheme {
+                    SelfManagedRoot(guestSession, onOpenCloud = openCloud)
                 }
-
-                is FirebaseBootstrapState.Ready -> {
-                    AppContent()
+                else -> {
+                    BackHandler { cloudBootstrap = null }
+                    CloudRoot(current, onRetry = openCloud)
                 }
             }
         }
@@ -125,38 +121,63 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AppContent() {
-    var currentUserId by remember { mutableStateOf(Firebase.auth.currentUser?.uid) }
-
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUserId = auth.currentUser?.uid
+private fun CloudRoot(bootstrapState: FirebaseBootstrapState, onRetry: () -> Unit) {
+    when (bootstrapState) {
+        is FirebaseBootstrapState.ConfigurationMissing -> NurseFlowTheme {
+            FirebaseConfigDiagnosticScreen(state = bootstrapState, onRetry = onRetry)
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+        is FirebaseBootstrapState.Ready -> CloudContent()
+    }
+}
+
+private class CloudSession(user: FirebaseUser) : ViewModelStoreOwner {
+    val uid = user.uid
+    val displayName = user.displayName
+    val email = user.email
+    override val viewModelStore = ViewModelStore()
+}
+
+@Composable
+private fun CloudContent() {
+    val auth = remember { Firebase.auth }
+    var session by remember(auth) {
+        mutableStateOf(auth.currentUser?.let(::CloudSession))
     }
 
-    if (currentUserId == null) {
+    DisposableEffect(auth) {
+        val listener = FirebaseAuth.AuthStateListener { currentAuth ->
+            val user = currentAuth.currentUser
+            if (user?.uid != session?.uid) {
+                session?.viewModelStore?.clear()
+                session = user?.let(::CloudSession)
+            }
+        }
+        auth.addAuthStateListener(listener)
+        onDispose {
+            auth.removeAuthStateListener(listener)
+            session?.viewModelStore?.clear()
+        }
+    }
+
+    val currentSession = session
+    if (currentSession == null) {
         NurseFlowTheme {
-            AuthScreen(
-                onAuthSuccess = {
-                    currentUserId = Firebase.auth.currentUser?.uid
-                }
-            )
+            AuthScreen(onAuthSuccess = {})
         }
     } else {
-        key(currentUserId) {
-            NurseFlowAppRoot(currentUserId = currentUserId!!)
+        key(currentSession) {
+            NurseFlowAppRoot(currentSession)
         }
     }
 }
 
 @Composable
-private fun NurseFlowAppRoot(currentUserId: String) {
+private fun NurseFlowAppRoot(session: CloudSession) {
+    val currentUserId = session.uid
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val viewModel: NurseFlowViewModel = viewModel(
-        key = currentUserId,
+        viewModelStoreOwner = session,
         factory = viewModelFactory {
             initializer {
                 val repo = NurseFlowRepository(context.applicationContext)
@@ -210,8 +231,8 @@ private fun NurseFlowAppRoot(currentUserId: String) {
             }
         }
 
-        var currentDestination by rememberSaveable { mutableStateOf(NurseFlowDestination.HOME) }
-        var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
+        var currentDestination by remember { mutableStateOf(NurseFlowDestination.HOME) }
+        var showSettingsScreen by remember { mutableStateOf(false) }
 
         BackHandler(enabled = showSettingsScreen || currentDestination != NurseFlowDestination.HOME) {
             if (showSettingsScreen) {
@@ -225,8 +246,8 @@ private fun NurseFlowAppRoot(currentUserId: String) {
         val profile = loadedProfile ?: UserProfile(
             id = currentUserId,
             userId = currentUserId,
-            displayName = Firebase.auth.currentUser?.displayName ?: "Staff Member",
-            email = Firebase.auth.currentUser?.email.orEmpty(),
+            displayName = session.displayName ?: "Staff Member",
+            email = session.email.orEmpty(),
             role = UserRole.NURSE.name,
             operatingMode = OperatingMode.PERSONAL.name,
             departmentName = "",

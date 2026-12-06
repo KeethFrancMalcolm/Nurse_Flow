@@ -29,3 +29,9 @@ Phase 0A bounds adb device wait and replaces raw log/UI artifacts with fixed eve
 ## Physical-device checks
 
 Use a dedicated test device or profile and synthetic records. Install the diagnostic build fresh and verify the Firebase diagnostic screen and force-stop/relaunch. Use approved test Firebase config and a persistent test key for a configured build and verify login screen and Google sign-in interactively on a Google Play services device. Check sign-out and app restart. Verify update install with the same certificate, package and compatible version using adb install -r and confirm retained records across restart. The CI smoke script uninstalls first and belongs on disposable emulators only. Do not uninstall on a data-bearing device. Record device/API, APK fingerprint/classification, steps, actual results and blockers without credentials or personal data. Repeat on API 24/25 when validating compatibility.
+
+## Phase 1A startup matrix
+
+The Phase 1A workflow adds API 24 and 25 to the hosted API 34 emulator job. Each fresh install starts in airplane mode and must show Self-managed and its current roster period. The smoke script force-stops the app, launches it again and compares the two guest owner IDs privately via `run-as`. API 34 then exits airplane mode and explicitly opens the connected workspace to check the diagnostic or configured login screen. Smoke reports record the device API, APK SHA-256 and phase statuses. Raw UI content and the owner ID are excluded. Interactive OAuth is outside the smoke test.
+
+On a disposable emulator, run `bash ci/scripts/emulator-smoke-test.sh <apk> <firebase-config-mode> guest-only` for the API 24/25 checks, or omit `guest-only` on API 34 for the full route check. For a physical device with an approved configuration, use the manual test instructions above. Use a fresh test install and synthetic data.
