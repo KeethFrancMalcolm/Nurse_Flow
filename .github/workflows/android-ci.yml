@@ -464,23 +464,28 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
+          sudo udevadm trigger --settle --name-match=kvm
+          test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
 
       - name: Run Android Emulator cold launch, UI & restart smoke test
-        uses: reactivecircus/android-emulator-runner@e93c997dcab69054e999e3924af3d21c4a736e13 # v2.9.0
-        with:
-          api-level: 34
-          arch: x86_64
-          target: google_apis
-          profile: pixel_6
-          disk-size: 4096M
-          disable-animations: true
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: |
-            chmod +x ci/scripts/emulator-smoke-test.sh
-            ci/scripts/emulator-smoke-test.sh \
-              "downloaded-apk/${{ needs.android-unit-lint-apk.outputs.apk_filename }}" \
-              "${{ needs.android-unit-lint-apk.outputs.firebase_config_mode }}"
+        env:
+          APK_FILENAME: ${{ needs.android-unit-lint-apk.outputs.apk_filename }}
+          FIREBASE_CONFIG_MODE: ${{ needs.android-unit-lint-apk.outputs.firebase_config_mode }}
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK root is required}}"
+          export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/platform-tools:$SDK_ROOT/emulator:$PATH"
+          SYSTEM_IMAGE="system-images;android-34;google_apis;x86_64"
+          sdkmanager --sdk_root="$SDK_ROOT" --install platform-tools emulator "$SYSTEM_IMAGE"
+          printf 'no\n' | avdmanager create avd --name nurseflow-ci --package "$SYSTEM_IMAGE" --device pixel_6
+
+          export ANDROID_SERIAL=emulator-5554
+          emulator @nurseflow-ci -port 5554 -accel on -no-snapshot -no-window \
+            -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none \
+            -partition-size 4096 > "$RUNNER_TEMP/nurseflow-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          bash ci/scripts/emulator-smoke-test.sh "downloaded-apk/$APK_FILENAME" "$FIREBASE_CONFIG_MODE"
 
       - name: Upload sanitized emulator smoke test report
         if: always()

@@ -1,0 +1,9 @@
+# NurseFlow engineering instructions
+
+Read DEVELOPMENT_STATUS.md and the active checkpoint in MASTER_PLAN.md before implementation. Work on chatgpt/nurseflow-overhaul in the existing checkout. Preserve main, backup branches and user edits. Commit reviewed checkpoint changes without force-pushing or merging main. Ask the owner about material privacy, cost, architecture or product decisions.
+
+- Kotlin, Compose and Material 3 in the native app module. Keep presentation in ui, business rules in domain, persistence and provider adapters in data, and Android integration at the edges. Prefer focused Kotlin types and suspend functions or Flow. Keep Firebase types out of new domain and UI contracts. Reuse tested behavior.
+- Keep personal and team records, identities and repositories separate. Check authorization at data boundaries. Preserve identifiers, ownership and historical values. Use transactions and regression tests for migration and multi-record writes. Never discard data or silently link or upload guest records.
+- Activate the existing Cloud toolchain with `source /workspace/scratch/nurseflow/activate.sh`. Run `./gradlew :app:testDebugUnitTest :app:assembleDebug` and `./gradlew :app:lintDebug` from the repository root as appropriate. See docs/testing for rules and device verification. Keep API 24 support and report genuine lint failures.
+- Never deploy production rules, modify production records, commit credentials or include private data in diagnostics. Use synthetic fixtures and separate approved test projects. No backend replacement or destructive migration without explicit approval.
+- A checkpoint is done when its scope and regression checks are accounted for, actual build, runtime and CI outcomes are distinguished, and DEVELOPMENT_STATUS.md records evidence and blockers. Update the plan, relevant decisions and test instructions as needed.

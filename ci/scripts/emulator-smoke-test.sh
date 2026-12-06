@@ -15,13 +15,19 @@ if [ ! -f "$APK_PATH" ]; then
   exit 1
 fi
 
+UI_DIR=$(mktemp -d)
+trap 'rm -rf "$UI_DIR"' EXIT
+
 EXPECT_LOGIN="false"
 if [ "$FIREBASE_CONFIG_MODE" = "verified_secret" ] || [ "$FIREBASE_CONFIG_MODE" = "verified_workspace" ]; then
   EXPECT_LOGIN="true"
 fi
 
 wait_for_boot() {
-  adb wait-for-device
+  if ! timeout 120s adb wait-for-device; then
+    echo "::error::ADB did not detect an Android device within 120 seconds."
+    exit 1
+  fi
   local tries=0
   while [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" != "1" ]; do
     tries=$((tries + 1))
@@ -31,6 +37,9 @@ wait_for_boot() {
     fi
     sleep 2
   done
+  adb shell settings put global window_animation_scale 0
+  adb shell settings put global transition_animation_scale 0
+  adb shell settings put global animator_duration_scale 0
   adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
   adb shell input keyevent 82 >/dev/null 2>&1 || true
 }
@@ -54,7 +63,7 @@ dump_ui_hierarchy() {
 
 assert_launch_and_ui() {
   local phase_name="$1"
-  local ui_xml="${REPORT_DIR}/ui-${phase_name}.xml"
+  local ui_xml="${UI_DIR}/ui-${phase_name}.xml"
   local log_file="${REPORT_DIR}/logcat-${phase_name}.txt"
 
   echo "=== Smoke Phase: ${phase_name} ==="
@@ -64,18 +73,19 @@ assert_launch_and_ui() {
 
   local pid
   pid="$(adb shell pidof "$PACKAGE_ID" 2>/dev/null | tr -d '\r' || true)"
+  # Save fixed event labels only. Device logs and UI text can contain private data.
+  adb logcat -d -v brief -s AndroidRuntime:E FirebaseBootstrap:I | awk '
+    /FATAL EXCEPTION/ { print "FATAL EXCEPTION" }
+    /Default FirebaseApp is not initialized/ { print "Default FirebaseApp is not initialized" }
+    /FirebaseBootstrap.*FirebaseApp initialized/ { print "FirebaseBootstrap: FirebaseApp initialized" }
+    /FirebaseBootstrap.*Missing Firebase configuration/ { print "FirebaseBootstrap: Missing Firebase configuration" }
+  ' > "$log_file"
+
   if [ -z "$pid" ]; then
-    adb logcat -d -v time *:E > "$log_file" 2>/dev/null || true
     echo "::error::[${phase_name}] Process ${PACKAGE_ID} is NOT alive after launch."
     exit 1
   fi
   echo "[${phase_name}] Process alive with PID=${pid}"
-
-  # Collect only safe lifecycle/bootstrap/crash lines (never dump raw tokens or secrets)
-  adb logcat -d -v time \
-    | grep -E "AndroidRuntime|FATAL EXCEPTION|FirebaseBootstrap|AppCheckInit|${PACKAGE_ID}" \
-    | grep -viE "token|secret|password|AIza|idToken|oauth" \
-    > "$log_file" || true
 
   if grep -qE "FATAL EXCEPTION|Default FirebaseApp is not initialized" "$log_file"; then
     echo "::error::[${phase_name}] Detected fatal crash or uninitialized FirebaseApp exception in logcat."

@@ -1,0 +1,7 @@
+# Native design system
+
+Use Material 3 Expressive. Signature lavender #5B4794 and seafoam teal #1E7A75 anchor tonal pastels and accessible semantic shift colors. Support light, dark, AMOLED and optional Material You palettes. Combine rounded tonal cards, organic icon containers, expressive forms, pill controls and modest gradients with consistent spacing, readable expressive type, uncluttered backgrounds and coherent icons. Use compact category tiles in settings. The Orion Store references inspire hierarchy and category grouping. Confirm visual details against supplied references when available and use original layouts and assets.
+
+Use springs, supported shared-element transitions, shape morphing, meaningful loading, animated selection, smooth sheets and predictive back where supported. Tie motion to meaningful actions and save feedback. Respect reduced motion. Haptic preferences are Off, Subtle and Expressive for supported selection, paint, save, mode switch, confirmation and errors. Respect system settings.
+
+Keep four role destinations as specified in MASTER_PLAN.md. Hide navigation in Paint Mode. Use contextual actions and favor recoverable interactions over repeated confirmation. Show segmented shifts plus readable labels, visible focus, TalkBack semantics, contrast, scalable text, adequate targets and non-color state cues. Test small and large screens, large font, keyboard, gesture navigation and system insets.
