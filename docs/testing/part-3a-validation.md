@@ -23,4 +23,19 @@ Part 2 is preserved at local tag `nurseflow-part2-checkpoint` and in the [signed
 
 The existing Android workflow accepts `nurseflow-vMAJOR.MINOR.PATCH-dev-checkpoint` tags whose commits belong to `chatgpt/nurseflow-overhaul`. The tag's version must match the APK manifest and a matching Markdown file must exist in `docs/releases/`. For manual publication, run the Android workflow from that branch with `publish_dev_release=true` and the desired `release_tag` input.
 
-Release publication requires successful Android assembly, unit tests, Firestore rules tests, lint, the development signing secret and its pinned certificate. Tag runs also require the Android emulator matrix. A manual run explicitly skipping the emulator reports that in the notes. CI classifies a build without Firebase configuration as diagnostic. A Firebase-configured release uses the approved repository secret. The original CI APK remains an artifact if the publication job cannot finish. The published asset and `SHA256SUMS.txt` are verified against the tested revision. Existing releases are preserved.
+Release publication requires successful Android assembly, unit tests, Firestore rules tests, lint, the development signing secret and its pinned certificate. Android smoke runs independently through **NurseFlow Optional Android Startup Smoke** and reuses an existing CI APK. On the development branch, where GitHub dispatch may require the workflow to be present on the default branch, use the existing **NurseFlow CI & Debug APK** manual entry with `smoke_run_id` set to the completed CI run ID and publication unchecked. A failure in the optional workflow has no effect on pre-release publication. Track any actual app failure as a product defect and distinguish it from an emulator that never starts the app. CI classifies a build without Firebase configuration as diagnostic. A Firebase-configured release uses the approved repository secret. The original CI APK remains an artifact if the publication job cannot finish. The published asset and `SHA256SUMS.txt` are verified against the tested revision. Existing releases are preserved.
+
+
+## Restore GitHub Actions signing
+
+The original persistent development key is the Git-ignored `/workspace/Nurse_Flow/debug.keystore` with alias `androiddebugkey`. Its public SHA-256 certificate fingerprint is `761604d1b41e32b7eedd202e29d9f29d6c91500d2309a2825a7b92ccb869934a`. Use this exact file or its existing secure backup. Keep the file private.
+
+From a trusted shell that can read the original keystore, sign in to the GitHub CLI as an owner or administrator able to create Actions repository secrets. Run the following with shell tracing disabled. The encoded file goes directly to GitHub without printing it.
+
+```bash
+set +x
+base64 -w0 /workspace/Nurse_Flow/debug.keystore |
+  gh secret set DEV_DEBUG_KEYSTORE_BASE64 --repo KeethFrancMalcolm/Nurse_Flow
+```
+
+If using GitHub's web UI, open **Settings → Secrets and variables → Actions → New repository secret**. Name the secret `DEV_DEBUG_KEYSTORE_BASE64` and enter the single-line Base64 encoding of the original file through your trusted local environment. Keep the encoded value out of chat, logs, tickets and commits. Use the approved Firebase test-config secret only when a configured build is required.

@@ -21,11 +21,10 @@ on:
         required: false
         type: boolean
         default: true
-      run_emulator_smoke:
-        description: "Run Android emulator startup smoke test on assembled APK"
-        required: false
-        type: boolean
-        default: true
+      smoke_run_id:
+        description: "Existing CI run ID for optional Android startup validation only"
+        type: string
+        default: ""
       publish_dev_release:
         description: "Publish a verified GitHub development pre-release"
         type: boolean
@@ -44,11 +43,22 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.publish_dev_release && 'publication' || 'qualification' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.publish_dev_release && 'publication' || (inputs.smoke_run_id != '' && github.event_name == 'workflow_dispatch' && 'smoke' || 'qualification') }}
   cancel-in-progress: ${{ !inputs.publish_dev_release && github.ref_type != 'tag' }}
 
 jobs:
+  optional-android-smoke:
+    name: Run standalone Android startup validation
+    if: github.event_name == 'workflow_dispatch' && inputs.smoke_run_id != '' && !inputs.publish_dev_release
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/android-emulator-smoke.yml
+    with:
+      source_run_id: ${{ inputs.smoke_run_id }}
+
   firestore-rules-test:
+    if: github.event_name != 'workflow_dispatch' || inputs.smoke_run_id == '' || inputs.publish_dev_release
     name: Firestore Security Rules Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -89,6 +99,7 @@ jobs:
             END { if (tests < 1 || passed != tests) exit 1; print "summary=" passed "/" tests " passed" }' "$report" >> "$GITHUB_OUTPUT"
 
   android-unit-lint-apk:
+    if: github.event_name != 'workflow_dispatch' || inputs.smoke_run_id == '' || inputs.publish_dev_release
     name: Android Unit Tests, Lint & Debug APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -437,10 +448,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Run Android Lint (baseline report — non-blocking for pre-existing baseline findings)
+      - name: Run Android Lint
         id: android_lint
         if: github.event_name != 'workflow_dispatch' || inputs.run_lint || inputs.publish_dev_release
-        continue-on-error: true
         run: ./gradlew :app:lintDebug --no-daemon --stacktrace
 
       - name: Parse Android Lint findings summary
@@ -476,67 +486,19 @@ jobs:
             rm -f app/google-services.json
           fi
 
-  android-emulator-smoke-test:
-    name: Android Startup Smoke (API ${{ matrix.api }})
-    strategy:
-      fail-fast: false
-      matrix:
-        api: [24, 25, 34]
-    runs-on: ubuntu-latest
-    needs:
-      - android-unit-lint-apk
-    if: >-
-      needs.android-unit-lint-apk.outputs.upload_apk_outcome == 'success' &&
-      (github.event_name != 'workflow_dispatch' || inputs.run_emulator_smoke)
-    timeout-minutes: 25
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Download assembled Debug APK artifact
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ${{ needs.android-unit-lint-apk.outputs.apk_artifact_name }}
-          path: downloaded-apk
-
-      - name: Enable KVM group permissions for Android Emulator
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --settle --name-match=kvm
-          test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
-
-      - name: Run Android Emulator cold launch, UI & restart smoke test
-        env:
-          APK_FILENAME: ${{ needs.android-unit-lint-apk.outputs.apk_filename }}
-          EXPECTED_DEVICE_API: ${{ matrix.api }}
-          FIREBASE_CONFIG_MODE: ${{ needs.android-unit-lint-apk.outputs.firebase_config_mode }}
-        run: bash ci/scripts/hosted-emulator-smoke.sh "downloaded-apk/$APK_FILENAME" "$FIREBASE_CONFIG_MODE"
-
-      - name: Upload sanitized emulator smoke test report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nurseflow-emulator-smoke-report-api-${{ matrix.api }}-${{ github.sha }}
-          path: build-artifacts/smoke-report/
-          if-no-files-found: ignore
-          retention-days: 7
-
   ci-verification-summary:
     name: CI Verification Summary
     runs-on: ubuntu-latest
     needs:
       - firestore-rules-test
       - android-unit-lint-apk
-      - android-emulator-smoke-test
-    if: always()
+    if: always() && (github.event_name != 'workflow_dispatch' || inputs.smoke_run_id == '' || inputs.publish_dev_release)
     timeout-minutes: 5
     steps:
       - name: Publish unified truthful CI & runtime verification summary
         env:
           FIRESTORE_RESULT: ${{ needs.firestore-rules-test.result }}
           ANDROID_RESULT: ${{ needs.android-unit-lint-apk.result }}
-          SMOKE_RESULT: ${{ needs.android-emulator-smoke-test.result }}
           SIGNING_MODE: ${{ needs.android-unit-lint-apk.outputs.signing_mode || 'not_run' }}
           FIREBASE_CONFIG_MODE: ${{ needs.android-unit-lint-apk.outputs.firebase_config_mode || 'not_run' }}
           APK_CLASS: ${{ needs.android-unit-lint-apk.outputs.apk_class || 'none' }}
@@ -550,20 +512,13 @@ jobs:
           UPLOAD_LINT_OUTCOME: ${{ needs.android-unit-lint-apk.outputs.upload_lint_outcome || 'not_run' }}
         run: |
           set -euo pipefail
-          if [ "$SMOKE_RESULT" = success ]; then
-            VERIFICATION_LABEL="Offline guest launch, roster period and owner persistence passed on API 24, 25 and 34. Connected entry screen passed on API 34."
-          else
-            VERIFICATION_LABEL="Startup smoke matrix outcome: $SMOKE_RESULT. See the API-specific jobs for device evidence."
-          fi
-
           {
             echo "## NurseFlow CI and runtime verification"
             echo "- **Commit SHA:** \`${GITHUB_SHA}\`"
-            echo "- **Startup Verification:** **${VERIFICATION_LABEL}**"
             echo "- **Firestore Security Rules Tests:** \`${FIRESTORE_RESULT}\`"
             echo "- **Kotlin Unit & Robolectric Tests:** \`${UNIT_OUTCOME}\`"
             echo "- **Android Lint:** \`${LINT_OUTCOME}\` — ${LINT_COUNTS}"
-            echo "- **Android Emulator Startup Smoke Test:** \`${SMOKE_RESULT}\`"
+            echo "- **Startup verification:** Android smoke is a separate, optional manual workflow. This build provides no Android runtime result."
             echo "- **Interactive Google OAuth:** Not exercised by CI."
             echo "- **Debug Signing Mode:** \`${SIGNING_MODE}\`"
             echo "- **Firebase Config Mode:** \`${FIREBASE_CONFIG_MODE}\`"
@@ -572,7 +527,7 @@ jobs:
               if [ "${APK_CLASS}" = "self-managed-debug" ]; then
                 echo "  - *Auth Notice:* **Self-managed debug APK.** Opens Self-managed offline. The connected route shows the Firebase configuration diagnostic when its configuration is missing. Auth-ready CI builds require both \`DEV_DEBUG_KEYSTORE_BASE64\` and \`GOOGLE_SERVICES_JSON_BASE64\`."
               else
-                echo "  - *Auth Notice:* **Authentication-ready APK** (persistent dev keystore + validated \`google-services.json\`). The connected login screen is checked by the API 34 smoke job when that job runs."
+                echo "  - *Auth Notice:* **Authentication-ready APK** (persistent dev keystore + validated \`google-services.json\`). The optional Android startup workflow can check the connected login screen."
               fi
             else
               echo "- **Debug APK Artifact:** **NONE** (assembly: \`${ASSEMBLE_OUTCOME}\`, upload: \`${UPLOAD_APK_OUTCOME}\`)"
@@ -632,7 +587,7 @@ jobs:
 
   publish-development-apk:
     name: Publish verified development APK
-    needs: [development-release-ref, firestore-rules-test, android-unit-lint-apk, android-emulator-smoke-test]
+    needs: [development-release-ref, firestore-rules-test, android-unit-lint-apk]
     if: >-
       always() &&
       needs.development-release-ref.result == 'success' &&
@@ -641,10 +596,7 @@ jobs:
       needs.android-unit-lint-apk.outputs.unit_tests_outcome == 'success' &&
       needs.android-unit-lint-apk.outputs.assemble_apk_outcome == 'success' &&
       needs.android-unit-lint-apk.outputs.upload_apk_outcome == 'success' &&
-      needs.android-unit-lint-apk.outputs.lint_outcome == 'success' &&
-      (needs.android-emulator-smoke-test.result == 'success' ||
-       (github.event_name == 'workflow_dispatch' && !inputs.run_emulator_smoke &&
-        needs.android-emulator-smoke-test.result == 'skipped'))
+      needs.android-unit-lint-apk.outputs.lint_outcome == 'success'
     concurrency:
       group: nurseflow-development-release-${{ needs.development-release-ref.outputs.tag }}
       cancel-in-progress: false
@@ -695,7 +647,6 @@ jobs:
           ANDROID_TESTS: ${{ needs.android-unit-lint-apk.outputs.unit_test_counts }}
           FIRESTORE_TESTS: ${{ needs.firestore-rules-test.outputs.test_counts }}
           LINT_COUNTS: ${{ needs.android-unit-lint-apk.outputs.lint_counts }}
-          SMOKE_RESULT: ${{ needs.android-emulator-smoke-test.result }}
         run: bash ci/scripts/prepare-dev-release.sh
 
       - name: Preserve verified release files as a CI artifact

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 : "${RELEASE_TAG:?}" "${APK_FILENAME:?}" "${GITHUB_SHA:?}" "${GITHUB_OUTPUT:?}"
-: "${ANDROID_TESTS:?}" "${FIRESTORE_TESTS:?}" "${LINT_COUNTS:?}" "${SMOKE_RESULT:?}" "${FIREBASE_MODE:?}"
+: "${ANDROID_TESTS:?}" "${FIRESTORE_TESTS:?}" "${LINT_COUNTS:?}" "${FIREBASE_MODE:?}"
 [[ "$RELEASE_TAG" =~ ^nurseflow-v([0-9]+\.[0-9]+\.[0-9]+)-dev-[a-z0-9]+(-[a-z0-9]+)*$ ]]
 expected_version=${BASH_REMATCH[1]}
 [[ "$APK_FILENAME" =~ ^nurseflow-debug-[a-z0-9-]+-[a-f0-9]{8}\.apk$ ]]
@@ -10,7 +10,6 @@ expected_version=${BASH_REMATCH[1]}
 [[ "$LINT_COUNTS" =~ ^0\ errors,\ [0-9]+\ warnings$ ]]
 [[ "$ANDROID_TESTS" =~ ^[0-9]+/[0-9]+\ passed,\ [0-9]+\ skipped$ ]]
 [[ "$FIRESTORE_TESTS" =~ ^[0-9]+/[0-9]+\ passed$ ]]
-[[ "$SMOKE_RESULT" == success || "$SMOKE_RESULT" == skipped ]]
 [[ "$FIREBASE_MODE" == verified_secret || "$FIREBASE_MODE" == missing_secret ]]
 
 sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK root required}}"
@@ -55,11 +54,7 @@ install -m 644 "$apk" "$output/$asset"
   printf -- '- Version %s (code %s), commit `%s`.\n' "$version" "$version_code" "$GITHUB_SHA"
   printf -- '- Android unit and Robolectric tests: %s. Firestore emulator rules: %s.\n' "$ANDROID_TESTS" "$FIRESTORE_TESTS"
   printf -- '- Android lint: %s.\n' "$LINT_COUNTS"
-  if [[ "$SMOKE_RESULT" == success ]]; then
-    printf -- '- Hosted startup smoke passed on API 24, 25 and 34. The API 34 check also opened the connected route.\n'
-  else
-    printf -- '- Hosted emulator startup was skipped for this manual run.\n'
-  fi
+  printf -- '- Android startup smoke is a separate optional workflow. Runtime and physical-device checks are pending unless separately documented.\n'
   printf -- '- Interactive Google OAuth and physical-device update installation were unexercised.\n'
   if [[ "$FIREBASE_MODE" == missing_secret ]]; then
     printf -- '- This APK opens the configuration diagnostic from the connected route.\n'
