@@ -511,23 +511,7 @@ jobs:
           APK_FILENAME: ${{ needs.android-unit-lint-apk.outputs.apk_filename }}
           EXPECTED_DEVICE_API: ${{ matrix.api }}
           FIREBASE_CONFIG_MODE: ${{ needs.android-unit-lint-apk.outputs.firebase_config_mode }}
-        run: |
-          set -euo pipefail
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK root is required}}"
-          export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/platform-tools:$SDK_ROOT/emulator:$PATH"
-          SYSTEM_IMAGE="system-images;android-$EXPECTED_DEVICE_API;google_apis;x86_64"
-          sdkmanager --sdk_root="$SDK_ROOT" --install platform-tools emulator "$SYSTEM_IMAGE"
-          printf 'no\n' | avdmanager create avd --name nurseflow-ci --package "$SYSTEM_IMAGE" --device pixel_6
-
-          export ANDROID_SERIAL=emulator-5554
-          emulator @nurseflow-ci -port 5554 -accel on -no-snapshot -no-window \
-            -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none \
-            -partition-size 4096 > "$RUNNER_TEMP/nurseflow-emulator.log" 2>&1 &
-          emulator_pid=$!
-          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
-          SMOKE_SCOPE=guest-only
-          if [[ "$EXPECTED_DEVICE_API" == 34 ]]; then SMOKE_SCOPE=all; fi
-          bash ci/scripts/emulator-smoke-test.sh "downloaded-apk/$APK_FILENAME" "$FIREBASE_CONFIG_MODE" "$SMOKE_SCOPE"
+        run: bash ci/scripts/hosted-emulator-smoke.sh "downloaded-apk/$APK_FILENAME" "$FIREBASE_CONFIG_MODE"
 
       - name: Upload sanitized emulator smoke test report
         if: always()

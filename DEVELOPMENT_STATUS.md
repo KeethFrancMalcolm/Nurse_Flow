@@ -13,7 +13,8 @@ Part 2 is recoverable from local tag `nurseflow-part2-checkpoint` at `3c6e9d5bb3
 
 - Android unit and Robolectric tests passed 48/48. Debug APK assembly passed. Android lint passed with 0 errors, 68 warnings. The local Firestore emulator passed 17/17, including authorization, official publication, approval and concurrent decision checks. Five simulated ADB cases passed. The simulator exercised the shell assertions.
 - [Signed NurseFlow 2.1.1 development APK](/workspace/shared/downloads/NurseFlow-v2.1.1-dev.apk) and [SHA-256 checksum](/workspace/shared/downloads/NurseFlow-v2.1.1-dev.sha256). Version code 4, minSdk 24, targetSdk 36, 76,274,155 bytes. APK SHA-256 `b37ef6b17c075bda7186ccf1286f14e579fca0369c871f2f39219ef4202a6568`. Android signature and archive integrity verified. The certificate matches Part 2.
-- Candidate tag `nurseflow-v2.1.1-dev-part3a`. GitHub publication and hosted smoke verification are pending at this checkpoint.
+- Candidate tag `nurseflow-v2.1.1-dev-part3a` points to `c20f6eae9e5f533176d8428ef160f26e3b32d883`. The [tagged GitHub run](https://github.com/KeethFrancMalcolm/Nurse_Flow/actions/runs/47785636933) passed Android unit tests, lint, assembly and Firestore rules tests and uploaded its [APK artifact](https://github.com/KeethFrancMalcolm/Nurse_Flow/actions/runs/47785636933/artifacts/16044441878). All three emulators timed out before ADB detected them. No app launch was observed. The release job was skipped.
+- The [manual release run](https://github.com/KeethFrancMalcolm/Nurse_Flow/actions/runs/47787306522) uses the same commit with emulator smoke explicitly skipped. Hosted launcher follow-up starts ADB before the emulator, uses current software graphics mode and reports process exits separately from transport timeouts. Three synthetic launcher cases passed. A hosted rerun is pending.
 
 ### Remaining release qualification
 
