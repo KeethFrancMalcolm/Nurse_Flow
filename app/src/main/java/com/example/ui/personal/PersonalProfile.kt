@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import com.example.data.personal.sriLankaHolidays
+import com.example.data.personal.HolidayCalendar
 import com.example.support.SupportIntentHelper
 import com.example.config.DeveloperConfig
 import android.os.Build
@@ -82,6 +83,7 @@ internal fun SettingsPage(
     update: ((PersonalPreferences) -> PersonalPreferences) -> Unit,
     onEdit: (String, PersonalRecord?) -> Unit,
     openScanner: () -> Unit, openDocuments: () -> Unit, openWorkspace: () -> Unit, openHelp: () -> Unit,
+    holidayCalendar: HolidayCalendar, holidayNotice: String, busy: Boolean, onRefreshHolidays: (Int) -> Unit,
 ) {
     var section by rememberSaveable { mutableStateOf("") }
     val initial = prefs.cycleDay.toString()
@@ -147,8 +149,19 @@ internal fun SettingsPage(
             "Overtime and earnings" -> OvertimeSettings(prefs, update)
             "Holidays and regional settings" -> ToneCard {
                 Text("Sri Lanka", style = MaterialTheme.typography.titleLarge)
-                Text("Offline calendar · 2025–2027 · dataset revision ${sriLankaHolidays.revision}")
-                Text("Public, Poya and listed special bank holidays. Mercantile schedules and later gazette revisions require a verified source.")
+                Text("Bundled calendar · 2025–2027 · revision ${sriLankaHolidays.revision}")
+                Text("Public, Full Moon Poya, bank, mercantile and special holidays are shown when listed by the source.")
+                val currentYear = java.time.LocalDate.now().year
+                var refreshYear by rememberSaveable { mutableStateOf(currentYear.toString()) }
+                Field(refreshYear, { refreshYear = it.filter(Char::isDigit).take(4) }, "Calendar year")
+                holidayCalendar.refreshed[refreshYear.toIntOrNull()]?.let { timestamp ->
+                    Text("Official edition checked ${timestamp.atZone(java.time.ZoneId.systemDefault()).toLocalDate()}")
+                }
+                val year = refreshYear.toIntOrNull()
+                Button(enabled = !busy && year != null && year in 2000..2200, onClick = {
+                    year?.let(onRefreshHolidays)
+                }) { Text("Refresh from Central Bank") }
+                if (holidayNotice.isNotBlank()) Text(holidayNotice)
                 TextButton(onClick = {
                     SupportIntentHelper.launchExternalHttpsUrl(context, sriLankaHolidays.source, "Holiday source")
                 }) { Text("View source and revisions") }

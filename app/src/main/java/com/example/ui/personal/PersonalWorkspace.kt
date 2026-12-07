@@ -35,11 +35,12 @@ import com.example.data.personal.PersonalDatabase
 import com.example.data.personal.PersonalSettings
 import com.example.data.personal.RoomPersonalRepository
 import com.example.data.personal.monthlyReport
-import com.example.data.personal.readRegionalHolidays
+import com.example.data.personal.HolidayCalendar
+import com.example.data.personal.loadHolidayCalendar
+import com.example.data.personal.refreshHolidayCalendar
 import com.example.data.personal.sriLankaHolidays
 import com.example.domain.GuestSession
 import com.example.domain.personal.*
-import com.example.ui.theme.NurseFlowTheme
 import com.example.ui.theme.PersonalAppearanceTheme
 import com.example.notifications.PersonalReminderWorker
 import java.time.LocalDate
@@ -56,7 +57,10 @@ private enum class Destination(val title: String, val icon: ImageVector) {
 }
 
 @Composable
-internal fun SelfManagedWorkspace(session: GuestSession, onOpenCloud: () -> Unit, onAppearance: (String, Boolean) -> Unit) {
+internal fun SelfManagedWorkspace(
+    session: GuestSession, initialTheme: String, initialDynamic: Boolean,
+    onOpenCloud: () -> Unit, onAppearance: (String, Boolean) -> Unit,
+) {
     var attempt by remember { mutableIntStateOf(0) }
     val owner by produceState<Result<String>?>(null, session, attempt) {
         value = null
@@ -71,7 +75,9 @@ internal fun SelfManagedWorkspace(session: GuestSession, onOpenCloud: () -> Unit
     val state = owner
     val id = state?.getOrNull()
     if (id == null) {
-        NurseFlowTheme {
+        var notice by rememberSaveable { mutableStateOf(false) }
+        PersonalAppearanceTheme(initialTheme, initialDynamic) {
+            if (notice) ConnectedNotice({ notice = false }, { notice = false; onOpenCloud() })
             Surface(Modifier.fillMaxSize()) {
                 Column(Modifier.safeDrawingPadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(stringResource(R.string.personal_nurseflow), style = MaterialTheme.typography.headlineLarge)
@@ -79,7 +85,7 @@ internal fun SelfManagedWorkspace(session: GuestSession, onOpenCloud: () -> Unit
                         Text(stringResource(R.string.personal_this_workspace_could_not_be_opened))
                         TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.personal_try_again)) }
                     }
-                    TextButton(onClick = onOpenCloud) { Text(stringResource(R.string.personal_open_connected_workspace)) }
+                    TextButton(onClick = { notice = true }) { Text(stringResource(R.string.personal_open_connected_workspace)) }
                 }
             }
         }
@@ -132,17 +138,20 @@ internal fun SelfManagedWorkspace(session: GuestSession, onOpenCloud: () -> Unit
     }
 
     var welcomeTheme by rememberSaveable { mutableStateOf<String?>(null) }
-    val appearance = if (prefs?.onboarded != true) welcomeTheme ?: prefs?.theme else prefs.theme
-    SideEffect { if (prefs != null) onAppearance(appearance ?: "System", prefs.dynamic) }
+    val appearance = if (prefs?.onboarded != true) welcomeTheme ?: prefs?.theme ?: initialTheme else prefs.theme
+    SideEffect { if (prefs != null) onAppearance(appearance, prefs.dynamic) }
     var connectedWarning by rememberSaveable { mutableStateOf(false) }
     val requestCloud = {
         if (prefs?.connectedNoticeAccepted == true) onOpenCloud() else connectedWarning = true
     }
-    PersonalAppearanceTheme(appearance, prefs?.dynamic == true) {
+    PersonalAppearanceTheme(appearance, prefs?.dynamic ?: initialDynamic) {
         if (connectedWarning) ConnectedNotice(
             onStay = { connectedWarning = false },
             onContinue = {
-                runAction(onSuccess = { connectedWarning = false; onOpenCloud() }) {
+                if (prefs == null) {
+                    connectedWarning = false
+                    onOpenCloud()
+                } else runAction(onSuccess = { connectedWarning = false; onOpenCloud() }) {
                     settings.update(id) { it.copy(connectedNoticeAccepted = true) }
                 }
             },
@@ -156,7 +165,7 @@ internal fun SelfManagedWorkspace(session: GuestSession, onOpenCloud: () -> Unit
                     Page(Modifier.padding(padding), "Self-managed") {
                         Text(stringResource(R.string.personal_your_records_could_not_be_opened))
                         TextButton(onClick = { dataAttempt++ }) { Text(stringResource(R.string.personal_try_again)) }
-                        TextButton(onClick = onOpenCloud) { Text(stringResource(R.string.personal_open_connected_workspace)) }
+                        TextButton(onClick = requestCloud) { Text(stringResource(R.string.personal_open_connected_workspace)) }
                     }
                 } else {
                     Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
@@ -164,7 +173,7 @@ internal fun SelfManagedWorkspace(session: GuestSession, onOpenCloud: () -> Unit
                     }
                 }
             } else if (!prefs.onboarded) {
-                Welcome(Modifier.padding(padding), requestCloud, busy, appearance ?: "System", { welcomeTheme = it }) { name, designation, theme ->
+                Welcome(Modifier.padding(padding), requestCloud, busy, appearance, { welcomeTheme = it }) { name, designation, theme ->
                     runAction {
                         settings.update(id) { it.copy(onboarded = true, name = name, designation = designation, theme = theme) }
                     }
@@ -231,11 +240,14 @@ private fun WorkspaceContent(
     val period = rosterDays(YearMonth.parse(month), prefs.cycleDay)
     val calendar by rememberUpdatedState(period)
     val context = LocalContext.current.applicationContext
-    val regional by produceState(emptyList(), context) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            readRegionalHolidays(context, sriLankaHolidays)
+    var holidayCalendar by remember { mutableStateOf(HolidayCalendar(emptyList(), emptyMap())) }
+    var holidayNotice by remember { mutableStateOf("") }
+    LaunchedEffect(context) {
+        holidayCalendar = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            loadHolidayCalendar(context, sriLankaHolidays)
         }
     }
+    val regional = holidayCalendar.entries
     val stableData = data.filterNot { it is PaintDraft }
     val report = monthlyReport(stableData, period)
     val homeReport = monthlyReport(stableData, rosterDays(initialPeriod, prefs.cycleDay))
@@ -277,6 +289,20 @@ private fun WorkspaceContent(
                     onEdit = { kind, record -> edit(kind, record) },
                     openScanner = { panel = "scan" }, openDocuments = { panel = "documents" },
                     openWorkspace = onOpenCloud, openHelp = { panel = "help" },
+                    holidayCalendar = holidayCalendar, holidayNotice = holidayNotice, busy = busy,
+                    onRefreshHolidays = { year ->
+                        runAction(null, {}, {
+                            holidayNotice = "Checking the Central Bank calendar…"
+                            try {
+                                holidayCalendar = refreshHolidayCalendar(context, sriLankaHolidays, year)
+                                holidayNotice = "Official calendar for $year saved for offline use."
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                holidayNotice = "The official calendar could not be verified. Your last holiday data was kept."
+                            }
+                        })
+                    },
                 )
                 "documents" -> DocumentsPage(
                     owner, stableData, report, { panel = "" }, runAction,

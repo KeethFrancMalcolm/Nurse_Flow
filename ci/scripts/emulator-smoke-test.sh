@@ -98,7 +98,7 @@ assert_phase() {
   dump_ui_hierarchy "$ui_xml"
 
   if [ "$expected" = "guest" ]; then
-    if ! grep -q 'text="Self-managed"' "$ui_xml" ||
+    if ! grep -q 'text="Self-managed ·' "$ui_xml" ||
        ! grep -q 'text="Current roster period:' "$ui_xml" ||
        grep -q 'FirebaseBootstrap:' "$log_file"; then
       echo "::error::Expected the guest workspace and roster period before Firebase initialization."

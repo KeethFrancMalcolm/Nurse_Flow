@@ -121,13 +121,19 @@ class MainActivity : ComponentActivity() {
                 theme = when (dark) { true -> "Dark"; false -> "Light"; null -> "System" }
                 val choice = theme
                 scope.launch {
-                    PersonalSettings.instance(applicationContext).update(guestSession.ownerId()) { it.copy(theme = choice) }
+                    try {
+                        PersonalSettings.instance(applicationContext).update(guestSession.ownerId()) { it.copy(theme = choice) }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: java.io.IOException) {
+                        android.widget.Toast.makeText(this@MainActivity, "Could not save appearance", android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
             var cloudBootstrap by remember { mutableStateOf<FirebaseBootstrapState?>(null) }
             val openCloud = { cloudBootstrap = initializeFirebaseSafely(this, intent) }
             when (val current = cloudBootstrap) {
-                null -> SelfManagedWorkspace(guestSession, onOpenCloud = openCloud) { appearance, wallpaper ->
+                null -> SelfManagedWorkspace(guestSession, theme, dynamic, onOpenCloud = openCloud) { appearance, wallpaper ->
                     theme = appearance
                     dynamic = wallpaper
                 }

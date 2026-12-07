@@ -9,10 +9,13 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.ClinicalDepartments
 import java.time.Instant
 import java.time.LocalDate
@@ -60,18 +63,36 @@ internal fun TimeControl(label: String, value: String, clock24: Boolean, haptics
             )
             previous = next
         }
-        AlertDialog(
-            onDismissRequest = { open = false },
-            title = { Text(label) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    if (keyboard) TimeInput(state) else TimePicker(state)
-                    TextButton(onClick = { keyboard = !keyboard }) { Text(if (keyboard) "Use clock" else "Enter with keyboard") }
+        Dialog(onDismissRequest = { open = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(
+                modifier = Modifier.widthIn(max = 384.dp).fillMaxWidth(.96f),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Column(
+                    Modifier.imePadding().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(label, style = MaterialTheme.typography.headlineSmall)
+                    Column(
+                        Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        if (keyboard) TimeInput(state) else TimePicker(state)
+                        TextButton(onClick = { keyboard = !keyboard }) {
+                            Text(if (keyboard) "Use clock" else "Enter with keyboard")
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { open = false }) { Text("Cancel") }
+                        TextButton(onClick = {
+                            onChange(LocalTime.of(state.hour, state.minute).toString())
+                            open = false
+                        }) { Text("Set time") }
+                    }
                 }
-            },
-            confirmButton = { TextButton(onClick = { onChange(LocalTime.of(state.hour, state.minute).toString()); open = false }) { Text("Set time") } },
-            dismissButton = { TextButton(onClick = { open = false }) { Text("Cancel") } },
-        )
+            }
+        }
     }
 }
 

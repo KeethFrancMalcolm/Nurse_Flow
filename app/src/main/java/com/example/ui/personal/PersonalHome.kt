@@ -8,6 +8,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.personal.PersonalReport
@@ -51,7 +53,10 @@ internal fun HomePage(
                 if (prefs.name.isNotBlank()) Text("Hello, ${prefs.name}", style = MaterialTheme.typography.headlineSmall)
                 else Text("Your shift overview", style = MaterialTheme.typography.headlineSmall)
             }
-            IconButton(onClick = onProfile, modifier = Modifier.size(52.dp)) { PersonalAvatar(owner, prefs.photoVersion, 48) }
+            IconButton(
+                onClick = onProfile,
+                modifier = Modifier.size(52.dp).semantics { contentDescription = "Open profile" },
+            ) { PersonalAvatar(owner, prefs.photoVersion, 48) }
         }
         ToneCard(MaterialTheme.colorScheme.primaryContainer, Modifier.clickable { onDate(date) }) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -75,6 +80,7 @@ internal fun HomePage(
             (holidays.filter { it.date == date }.map { it.name } + regional.filter { it.date == today }.map { it.name })
                 .forEach { Text(it, style = MaterialTheme.typography.labelLarge) }
         }
+        Text("Current roster period: ${report.period}", style = MaterialTheme.typography.titleMedium)
         Text("This week", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             val monday = today.minusDays((today.dayOfWeek.value - 1).toLong())
@@ -95,7 +101,6 @@ internal fun HomePage(
         }
         ActionTile("Record leave", Icons.Rounded.EventAvailable, Modifier.fillMaxWidth(), motion = prefs.motion, onClick = onLeave)
 
-        Text("Current roster period: ${report.period}", style = MaterialTheme.typography.titleMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ToneCard(MaterialTheme.colorScheme.surfaceContainerHigh, Modifier.weight(1f)) {
                 Text(report.scheduled.asHours(), style = MaterialTheme.typography.headlineSmall)

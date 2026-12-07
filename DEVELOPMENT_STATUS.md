@@ -10,6 +10,12 @@ The resumed run passed all 30 Android unit and Robolectric tests, debug assembly
 
 OCR, CSV, TSV and XLSX now feed one employee/date review. Five focused tests cover vertical and horizontal layouts, cross-month headers, multiple sheets, quoted fields, blank and low-confidence cells, and duplicate or existing keys. Printed OCR keeps low-confidence cells out of the import until reviewed explicitly. The test tokens are synthetic and do not establish ML Kit recognition quality on an Android device.
 
+### Holiday refresh and editor checkpoint
+
+- The Sri Lanka calendar works from the bundled 2025–2027 edition. A manual Central Bank refresh validates the response and saves a complete year atomically for offline use. An inaccessible or incomplete response preserves the previous edition. The Cloud network denies access to the live Central Bank and government calendar hosts. Parser and bundled data checks used local fixtures.
+- Overtime saves remain accessible while editing, with date and clock pickers and explicit recalculation at current rates. The offline Home view keeps the roster period near the top. The connected warning is also available when local storage reports a failure.
+- All 38 Android unit and Robolectric tests and debug assembly passed. Five simulated ADB cases passed for the updated startup script, including guest relaunch, connected screens and detection of a changed owner ID. Device testing remains pending. See [Part 2 device checks](docs/testing/part-2-device-checklist.md).
+
 ## Part 1 standalone rebuild
 
 Branch: `chatgpt/nurseflow-overhaul`. Started from the latest local Phase 1A checkpoint `bed94ad441d1d8e8ac9907fe11f8fad03cb9e7a1`.

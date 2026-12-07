@@ -13,7 +13,11 @@ internal val sriLankaHolidays = HolidayRegion(
 )
 
 internal fun readRegionalHolidays(context: Context, region: HolidayRegion): List<RegionalHoliday> =
-    context.assets.open("holidays/${region.code}.tsv").bufferedReader().use { reader -> reader.lineSequence().map { row ->
-        val (date, category, name) = row.split('\t', limit = 3)
-        RegionalHoliday(LocalDate.parse(date), category, name)
-    }.toList() }
+    context.assets.open("holidays/${region.code}.tsv").bufferedReader().use { reader ->
+        parseHolidayRows(reader.lineSequence())
+    }
+
+internal fun parseHolidayRows(rows: Sequence<String>): List<RegionalHoliday> = rows.map { row ->
+    val (date, category, name) = row.split('	', limit = 3)
+    RegionalHoliday(LocalDate.parse(date), category, name)
+}.toList()
