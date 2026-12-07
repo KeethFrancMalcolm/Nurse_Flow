@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+    tags:
+      - 'nurseflow-v*-dev-*'
   pull_request:
     branches:
       - main
@@ -24,6 +26,14 @@ on:
         required: false
         type: boolean
         default: true
+      publish_dev_release:
+        description: "Publish a verified GitHub development pre-release"
+        type: boolean
+        default: false
+      release_tag:
+        description: "Unique tag, for example nurseflow-v2.1.1-dev-part3a"
+        type: string
+        default: ""
       require_auth_ready:
         description: "Fail fast if persistent signing key or google-services.json secret is missing"
         required: false
@@ -42,6 +52,8 @@ jobs:
     name: Firestore Security Rules Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      test_counts: ${{ steps.rules.outputs.summary }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,13 +75,18 @@ jobs:
         run: npm ci --prefix ci/firestore-tests --no-audit --no-fund
 
       - name: Run Firestore emulator security rule tests
+        id: rules
         env:
           NODE_PATH: ${{ github.workspace }}/ci/firestore-tests/node_modules
         run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/firestore-tests.tap"
           ./ci/firestore-tests/node_modules/.bin/firebase emulators:exec \
             --only firestore \
             --project demo-no-project \
-            "node --test firestore.test.js"
+            "node --test firestore.test.js" | tee "$report"
+          awk '/^# tests [0-9]+/ { tests = $3 } /^# pass [0-9]+/ { passed = $3 }
+            END { if (tests < 1 || passed != tests) exit 1; print "summary=" passed "/" tests " passed" }' "$report" >> "$GITHUB_OUTPUT"
 
   android-unit-lint-apk:
     name: Android Unit Tests, Lint & Debug APK
@@ -80,6 +97,7 @@ jobs:
       firebase_config_mode: ${{ steps.classify.outputs.firebase_config_mode }}
       apk_class: ${{ steps.classify.outputs.apk_class }}
       unit_tests_outcome: ${{ steps.unit_tests.outcome }}
+      unit_test_counts: ${{ steps.unit_counts.outputs.summary }}
       assemble_apk_outcome: ${{ steps.assemble_apk.outcome }}
       upload_apk_outcome: ${{ steps.upload_apk.outcome }}
       apk_artifact_name: ${{ steps.stage_apk.outputs.artifact_name }}
@@ -337,9 +355,26 @@ jobs:
         id: unit_tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 
+      - name: Summarize unit test results
+        id: unit_counts
+        if: success()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          import xml.etree.ElementTree as ET
+          suites = [ET.parse(path).getroot() for path in Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml")]
+          totals = {key: sum(int(suite.get(key, 0)) for suite in suites) for key in ("tests", "failures", "errors", "skipped")}
+          passed = totals["tests"] - totals["failures"] - totals["errors"] - totals["skipped"]
+          if passed <= 0 or totals["errors"] or totals["failures"]:
+              raise SystemExit("Unit test report does not show successful test execution")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"summary={passed}/{totals['tests']} passed, {totals['skipped']} skipped\n")
+          PY
+
       - name: Assemble Debug APK
         id: assemble_apk
-        if: github.event_name != 'workflow_dispatch' || inputs.build_debug_apk
+        if: github.event_name != 'workflow_dispatch' || inputs.build_debug_apk || inputs.publish_dev_release
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
       - name: Verify generated Firebase XML resources for Firebase-configured builds
@@ -404,7 +439,7 @@ jobs:
 
       - name: Run Android Lint (baseline report — non-blocking for pre-existing baseline findings)
         id: android_lint
-        if: github.event_name != 'workflow_dispatch' || inputs.run_lint
+        if: github.event_name != 'workflow_dispatch' || inputs.run_lint || inputs.publish_dev_release
         continue-on-error: true
         run: ./gradlew :app:lintDebug --no-daemon --stacktrace
 
@@ -421,7 +456,7 @@ jobs:
 
       - name: Upload Android Lint report
         id: upload_lint
-        if: always() && (github.event_name != 'workflow_dispatch' || inputs.run_lint)
+        if: always() && (github.event_name != 'workflow_dispatch' || inputs.run_lint || inputs.publish_dev_release)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nurseflow-lint-report-${{ github.sha }}
@@ -564,3 +599,151 @@ jobs:
               echo "- **Android Lint Artifact:** NONE (\`${UPLOAD_LINT_OUTCOME}\`)"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  development-release-ref:
+    name: Validate development release checkpoint
+    if: >-
+      github.repository == 'KeethFrancMalcolm/Nurse_Flow' &&
+      ((github.event_name == 'push' && github.ref_type == 'tag') ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish_dev_release))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.ref.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify tag syntax and development branch provenance
+        id: ref
+        env:
+          DISPATCH_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          development=chatgpt/nurseflow-overhaul
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF" == "refs/heads/$development" ]] || {
+              echo "::error::Run manual publication on $development."
+              exit 1
+            }
+            tag="$DISPATCH_TAG"
+          else
+            tag="$GITHUB_REF_NAME"
+            git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/$development" || {
+              echo "::error::A release checkpoint must belong to $development."
+              exit 1
+            }
+          fi
+          [[ "$tag" =~ ^nurseflow-v[0-9]+\.[0-9]+\.[0-9]+-dev-[a-z0-9]+(-[a-z0-9]+)*$ ]] || {
+            echo "::error::Expected a unique nurseflow-vMAJOR.MINOR.PATCH-dev-checkpoint tag."
+            exit 1
+          }
+          test -f "docs/releases/$tag.md" || {
+            echo "::error::The checkpoint is missing its release notes in docs/releases/."
+            exit 1
+          }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  publish-development-apk:
+    name: Publish verified development APK
+    needs: [development-release-ref, firestore-rules-test, android-unit-lint-apk, android-emulator-smoke-test]
+    if: >-
+      always() &&
+      needs.development-release-ref.result == 'success' &&
+      needs.firestore-rules-test.result == 'success' &&
+      needs.android-unit-lint-apk.result == 'success' &&
+      needs.android-unit-lint-apk.outputs.unit_tests_outcome == 'success' &&
+      needs.android-unit-lint-apk.outputs.assemble_apk_outcome == 'success' &&
+      needs.android-unit-lint-apk.outputs.upload_apk_outcome == 'success' &&
+      needs.android-unit-lint-apk.outputs.lint_outcome == 'success' &&
+      (needs.android-emulator-smoke-test.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && !inputs.run_emulator_smoke &&
+        needs.android-emulator-smoke-test.result == 'skipped'))
+    concurrency:
+      group: nurseflow-development-release-${{ needs.development-release-ref.outputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require a persistent signing secret and an approved Firebase config source
+        env:
+          SIGNING_MODE: ${{ needs.android-unit-lint-apk.outputs.signing_mode }}
+          FIREBASE_MODE: ${{ needs.android-unit-lint-apk.outputs.firebase_config_mode }}
+        run: |
+          set -euo pipefail
+          [[ "$SIGNING_MODE" == persistent_dev_secret ]] || {
+            echo "::error::DEV_DEBUG_KEYSTORE_BASE64 must contain the existing development key. The build remains available as a CI artifact."
+            exit 1
+          }
+          [[ "$FIREBASE_MODE" == verified_secret || "$FIREBASE_MODE" == missing_secret ]] || {
+            echo "::error::Release Firebase configuration must come from the approved GitHub secret, or be absent for a diagnostic build."
+            exit 1
+          }
+
+      - name: Download the tested APK artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.android-unit-lint-apk.outputs.apk_artifact_name }}
+          path: build-artifacts/release-input
+
+      - name: Verify certificate, checksum and manifest and prepare release notes
+        id: release
+        env:
+          RELEASE_TAG: ${{ needs.development-release-ref.outputs.tag }}
+          APK_FILENAME: ${{ needs.android-unit-lint-apk.outputs.apk_filename }}
+          FIREBASE_MODE: ${{ needs.android-unit-lint-apk.outputs.firebase_config_mode }}
+          ANDROID_TESTS: ${{ needs.android-unit-lint-apk.outputs.unit_test_counts }}
+          FIRESTORE_TESTS: ${{ needs.firestore-rules-test.outputs.test_counts }}
+          LINT_COUNTS: ${{ needs.android-unit-lint-apk.outputs.lint_counts }}
+          SMOKE_RESULT: ${{ needs.android-emulator-smoke-test.result }}
+        run: bash ci/scripts/prepare-dev-release.sh
+
+      - name: Preserve verified release files as a CI artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.development-release-ref.outputs.tag }}
+          path: build-artifacts/release/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub pre-release without replacing earlier releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.development-release-ref.outputs.tag }}
+          RELEASE_TITLE: ${{ steps.release.outputs.title }}
+          RELEASE_APK: ${{ steps.release.outputs.asset }}
+        run: |
+          set -euo pipefail
+          ref="refs/tags/$RELEASE_TAG"
+          if ! git ls-remote --exit-code --tags origin "$ref" >/dev/null; then
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || exit 1
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" --method POST \
+              -f "ref=$ref" -f "sha=$GITHUB_SHA" >/dev/null
+          fi
+          refs=$(git ls-remote --tags origin "$ref" "$ref^{}")
+          target=$(awk -v plain="$ref" -v peeled="$ref^{}" '$2==plain { tag=$1 } $2==peeled { commit=$1 } END {print commit ? commit : tag}' <<< "$refs")
+          [[ "$target" == "$GITHUB_SHA" ]] || {
+            echo "::error::The release tag points to a different checkpoint."
+            exit 1
+          }
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::A release already uses this tag. Select a new checkpoint tag."
+            exit 1
+          fi
+          release_url=$(gh release create "$RELEASE_TAG" \
+            "build-artifacts/release/$RELEASE_APK" build-artifacts/release/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
+            --title "$RELEASE_TITLE" --notes-file build-artifacts/release/release-notes.md)
+          download_url=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq ".assets[] | select(.name == \"$RELEASE_APK\") | .url")
+          test -n "$download_url"
+          printf '## Development APK pre-release\n\n- [Release page](%s)\n- [Download APK](%s)\n' \
+            "$release_url" "$download_url" >> "$GITHUB_STEP_SUMMARY"
