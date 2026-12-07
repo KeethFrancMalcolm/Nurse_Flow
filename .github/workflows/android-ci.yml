@@ -44,8 +44,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.publish_dev_release && 'publication' || 'qualification' }}
+  cancel-in-progress: ${{ !inputs.publish_dev_release && github.ref_type != 'tag' }}
 
 jobs:
   firestore-rules-test:
