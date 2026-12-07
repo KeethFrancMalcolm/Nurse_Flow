@@ -308,8 +308,11 @@ private fun WorkspaceContent(
                     owner, stableData, report, { panel = "" }, runAction,
                     merge = repository::merge, openCalendar = { switch(Destination.CALENDAR) },
                 )
-                "scan" -> SmartScanPage(stableData, busy, { panel = "" }, { panel = "documents" },
-                    runAction, repository::merge)
+                "scan" -> SmartScanPage(
+                    stableData, busy, prefs.rosterTemplates, prefs.cycleDay, prefs.motion,
+                    { panel = "" }, { panel = "documents" }, runAction, repository::merge,
+                    saveTemplates = { transform -> persistSettings { it.copy(rosterTemplates = transform(it.rosterTemplates)) } },
+                )
                 "help" -> HelpPage(owner, runAction) { panel = "" }
                 else -> saveable.SaveableStateProvider(destination) {
                     when (Destination.valueOf(destination)) {

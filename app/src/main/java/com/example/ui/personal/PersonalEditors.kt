@@ -43,9 +43,9 @@ internal fun RecordEditor(
     val estimate = if (useCurrentRates) {
         if (prefs.estimateEarnings) prefs.overtimeRates[ratePlan] ?: prefs.defaultHourlyRate else null
     } else {
-        overtime?.hourlyRate
+        overtime.hourlyRate
     }
-    val currency = if (useCurrentRates) prefs.currency else overtime?.currency ?: prefs.currency
+    val currency = if (useCurrentRates) prefs.currency else overtime.currency
     var actual by rememberSaveable { mutableStateOf(duty?.actualMinutes?.toString().orEmpty()) }
     var balance by rememberSaveable { mutableStateOf(category?.balance?.toString().orEmpty()) }
     var code by rememberSaveable { mutableStateOf(shift?.code ?: "") }
@@ -117,7 +117,10 @@ internal fun RecordEditor(
                         if (duration != null) {
                             Text(duration.asHours(), style = MaterialTheme.typography.headlineSmall)
                             if (end < start) Text("Ends the next day")
-                            estimate?.let { Text("Unofficial estimate · $currency ${"%.2f".format(it * duration / 60)}") }
+                            estimate?.let {
+                                val amount = "%.2f".format(it * duration / 60)
+                                Text("Unofficial estimate · ${currency?.let { "$it $amount" } ?: "$amount (currency unspecified)"}")
+                            }
                         } else Text("Choose different start and end times", color = MaterialTheme.colorScheme.error)
                         Field(note, { note = it }, "Notes (optional)")
                     }

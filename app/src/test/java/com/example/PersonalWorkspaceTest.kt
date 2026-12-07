@@ -31,6 +31,15 @@ class PersonalWorkspaceTest {
     }
 
     @Test
+    fun part1OvertimeKeepsItsRateWithoutAssumingCurrency() {
+        val legacy = """{"id":"test","date":"2027-01-21","department":"Ward A","start":"19:00","end":"07:00","note":"","hourlyRate":250.0}"""
+        val record = kotlinx.serialization.json.Json.decodeFromString<Overtime>(legacy)
+        assertEquals(250.0, record.hourlyRate)
+        assertEquals(720L, record.minutes)
+        assertNull(record.currency)
+    }
+
+    @Test
     fun overnightAndOverlappingDutiesCountCorrectlyAcrossMonthBoundary() {
         val nightDuty = Duty("2026-01-31", listOf(night))
         val extra = Duty("2026-02-01", listOf(morning.copy(start = "06:00")), DutyKind.ADDITIONAL, slot = "extra")

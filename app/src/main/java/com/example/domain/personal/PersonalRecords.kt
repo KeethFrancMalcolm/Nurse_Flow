@@ -1,5 +1,6 @@
 package com.example.domain.personal
 
+import com.example.domain.scan.RosterTemplate
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -69,7 +70,7 @@ internal data class Overtime(
     val end: String,
     val note: String,
     val hourlyRate: Double?,
-    val currency: String = "LKR",
+    val currency: String? = null,
 ) : PersonalRecord {
     override val key get() = "overtime:$id"
     val minutes get() = interval(date, start, end).minutes
@@ -145,7 +146,7 @@ internal data class PersonalPreferences(
     val overtimeRates: Map<String, Double> = emptyMap(),
     val professional: Map<String, String> = emptyMap(),
     val photoVersion: String = "",
-
+    val rosterTemplates: List<RosterTemplate> = emptyList(),
 )
 
 internal interface PersonalRepository {

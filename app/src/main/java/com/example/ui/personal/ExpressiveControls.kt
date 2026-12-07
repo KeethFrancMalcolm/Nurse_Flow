@@ -95,7 +95,7 @@ internal fun ActionTile(
     val shape = RoundedCornerShape((27 - 10 * response).dp, 22.dp, (17 + 10 * response).dp, 28.dp)
     val colors = MaterialTheme.colorScheme
     val surface = colors.surfaceContainerHigh
-    val accent = if (featured) Brush.horizontalGradient(listOf(colors.primaryContainer, colors.surfaceContainer, colors.secondaryContainer), endX = if (response > 0) 800f else 1400f)
+    val accent = if (featured) Brush.horizontalGradient(listOf(colors.primaryContainer, colors.surfaceContainer, colors.secondaryContainer), endX = 1400f - 600f * response)
         else Brush.horizontalGradient(listOf(surface, surface))
     Row(
         modifier.clip(shape).background(accent).clickable(

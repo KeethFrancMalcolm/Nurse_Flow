@@ -1,6 +1,28 @@
 # Development status
 
-## Part 2 resumed implementation
+## Part 2 debug APK checkpoint
+
+The local `chatgpt/nurseflow-overhaul` branch resumes from Part 1 commit `dfe819e`. The APK was built from the app sources in this checkpoint. Main and the existing signing lineage were preserved. This build uses the missing-Firebase diagnostic configuration.
+
+- Appearance resolves System, Light, Dark and AMOLED independently of Material You. The selected appearance previews during onboarding. Home, the duty painter, calendar navigation, profile and settings use expressive controls and semantic shift colors.
+- The bundled Sri Lanka holiday calendar is available offline with separate holiday categories. Manual refresh caches complete official editions and keeps the last edition on failure. Overtime uses interactive pickers and settings-based estimates. Legacy rates remain readable with currency unspecified when it was absent from the record.
+- Professional details and profile photos stay local. Help and Support can preview diagnostics and redact a screenshot before sharing. The connected entry explains account and membership requirements and checks server-provisioned access before opening the legacy signed-in workspace.
+- SmartScan bundles ML Kit Latin text recognition and reviews camera/gallery images, multi-page PDFs, multi-sheet XLSX, CSV and TSV. Layouts, employee labels and confirmed mappings can be saved privately on-device. Uncertain, existing and conflicting cells stay out of automatic import. Legacy XLS requires conversion.
+
+### Verification
+
+- `:app:testDebugUnitTest` passed 42 Kotlin and Robolectric tests, including appearance combinations, roster dates, Room persistence, holiday fixtures, scan review, layout reuse, and legacy overtime. `:app:assembleDebug` passed. `:app:lintDebug` passed with 0 errors and 68 warnings.
+- Seventeen local Firestore rules tests passed, including owner/admin access to the membership gate and denial of client writes. Five simulated ADB cases passed the updated startup script. They check the script and report sanitization.
+- Signed artifact: [NurseFlow 2.1.0 Part 2 debug APK](/workspace/shared/downloads/NurseFlow-2.1.0-Part2-debug.apk), package `com.aistudio.nurseflow.vrktqm`, version code 3, minSdk 24, targetSdk 36, 75,964,772 bytes. SHA-256 `8627641a2ec0b3dd7393c3218f391d569e546d534f00aa48e90171556ff314eb`. Archive integrity and Android signature passed. The certificate SHA-256 matches Part 1. APK contents include the Sri Lanka data and Latin OCR model.
+
+### Pending validation and connected scope
+
+- The Cloud environment has no KVM or attached Android device. API 24/25 date and guest startup plus API 34 smoke, Part 1 update installation, TalkBack and interaction checks, and printed and handwritten OCR benchmarks are pending. There is no hosted run for the local commit. Interactive OAuth and live membership were unexercised.
+- Cloud network policy blocks the official Sri Lankan calendar hosts. The refresh parser and fallback were tested with synthetic input. A live refresh is pending.
+- The connected route retains the existing Firebase cloud workflow with a membership gate. Full team-scoped authorization for legacy collections, team administration and account linking remain pending. The local rules were exercised with a demo project. Production deployment requires separate authorization.
+- Next verification checkpoint is [physical-device validation of this APK](docs/testing/part-2-device-checklist.md) with synthetic data and a separate approved Firebase configuration for connected tests.
+
+## Earlier Part 2 checkpoints
 
 The clean Part 1 base is `dfe819e` on the local `chatgpt/nurseflow-overhaul` branch. The interrupted working tree contains the appearance resolver and onboarding preview, redesigned Home and painter, period navigation, bundled Sri Lankan holidays, overtime pickers and rate settings, local professional profile and photo editing, grouped settings, support and redaction, connected entry notice and access gate, and bundled printed-text OCR. Room schema and the existing development key were retained.
 

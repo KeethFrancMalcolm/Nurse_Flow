@@ -8,6 +8,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -26,6 +28,7 @@ internal fun HomePage(
     owner: String, regional: List<RegionalHoliday>, onDate: (String) -> Unit, onProfile: () -> Unit,
     onPaint: () -> Unit, onOvertime: () -> Unit, onLeave: () -> Unit, onImport: () -> Unit,
 ) {
+    val feedback = LocalHapticFeedback.current
     var now by remember { mutableStateOf(LocalDateTime.now()) }
     LaunchedEffect(Unit) { while (true) { delay(30_000); now = LocalDateTime.now() } }
     val today = now.toLocalDate()
@@ -70,6 +73,9 @@ internal fun HomePage(
             }
             current.flatMap { it.shifts }.forEach { Text("${it.name}  ${it.start}–${it.end}") }
             if (active != null) {
+                if (active.second.start.toLocalDate() != today) {
+                    Text("${active.first.name}  ${active.first.start}–${active.first.end} · started yesterday")
+                }
                 val elapsed = ChronoUnit.MINUTES.between(active.second.start, now)
                 LinearProgressIndicator(progress = { (elapsed.toFloat() / active.second.minutes).coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth())
@@ -93,7 +99,13 @@ internal fun HomePage(
             }
         }
         ActionTile("AI roster scanner", Icons.Rounded.AutoAwesome, Modifier.fillMaxWidth(), "Recognize and review duties on this device",
-            motion = prefs.motion, featured = true, onClick = onImport)
+            motion = prefs.motion, featured = true) {
+            when (prefs.haptics) {
+                "Subtle" -> feedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                "Expressive" -> feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
+            onImport()
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ActionTile(if (hasDraft) "Resume painting" else "Paint duties", Icons.Rounded.Brush, Modifier.weight(1f),
                 motion = prefs.motion, onClick = onPaint)

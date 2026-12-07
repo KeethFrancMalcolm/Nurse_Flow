@@ -41,8 +41,9 @@ private data class PageAdjustment(
 
 @Composable
 internal fun SmartScanPage(
-    records: List<PersonalRecord>, busy: Boolean, close: () -> Unit, manual: () -> Unit,
-    runAction: PersonalAction, merge: suspend (List<PersonalRecord>) -> Int,
+    records: List<PersonalRecord>, busy: Boolean, templates: List<RosterTemplate>, defaultCycle: Int, motion: Boolean,
+    close: () -> Unit, manual: () -> Unit, runAction: PersonalAction, merge: suspend (List<PersonalRecord>) -> Int,
+    saveTemplates: suspend ((List<RosterTemplate>) -> List<RosterTemplate>) -> Unit,
 ) {
     val context = LocalContext.current
     val resolver = context.contentResolver
@@ -50,8 +51,15 @@ internal fun SmartScanPage(
     val categories = records.leaveCategories()
     val existing = records.mapTo(hashSetOf()) { it.key }
     var state by remember { mutableStateOf("Choose a roster") }
-    var startMonth by rememberSaveable { mutableStateOf(YearMonth.now().toString()) }
-    var cycle by rememberSaveable { mutableStateOf("Calendar month") }
+    var cycle by rememberSaveable { mutableIntStateOf(defaultCycle) }
+    var startMonth by rememberSaveable {
+        val today = java.time.LocalDate.now()
+        mutableStateOf(YearMonth.from(today).minusMonths(if (today.dayOfMonth < cycle) 1 else 0).toString())
+    }
+    var templateName by rememberSaveable { mutableStateOf("") }
+    var savingTemplate by rememberSaveable { mutableStateOf(false) }
+    var removingTemplate by rememberSaveable { mutableStateOf(false) }
+    var activeTemplateName by rememberSaveable { mutableStateOf<String?>(null) }
     var orientation by rememberSaveable { mutableStateOf(ScanOrientation.HORIZONTAL) }
     var pages by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var page by remember { mutableIntStateOf(0) }
@@ -65,14 +73,27 @@ internal fun SmartScanPage(
     var cropMode by remember { mutableStateOf(false) }
     var cameraPath by rememberSaveable { mutableStateOf<String?>(null) }
 
-    fun clearReview() {
-        pages = emptyList()
-        page = 0
-        adjustments.clear()
+    fun clearRows() {
         employees = emptyList()
         selected = -1
         corrections.clear()
         excluded.clear()
+    }
+
+    fun chooseLayout(layout: RosterTemplate?) {
+        activeTemplateName = layout?.name
+        if (layout != null) {
+            cycle = layout.cycleDay
+            orientation = ScanOrientation.valueOf(layout.orientation)
+        }
+        clearRows()
+    }
+
+    fun clearReview() {
+        pages = emptyList()
+        page = 0
+        adjustments.clear()
+        clearRows()
         tables = emptyList()
     }
 
@@ -134,9 +155,15 @@ internal fun SmartScanPage(
         }
     }
 
+    val template = templates.firstOrNull { it.name == activeTemplateName }
     val row = employees.getOrNull(selected)
+    val suggestedRow = template?.suggestRow(employees)
+    val rowTemplate = template?.takeIf { suggestedRow == selected }
+    fun reviewCell(index: Int, cell: ScanCell): ScanCell =
+        corrections[index]?.let { cell.copy(raw = it, uncertain = false) } ?: rowTemplate?.apply(cell) ?: cell
+
     val accepted = row?.cells.orEmpty().mapIndexedNotNull { index, cell ->
-        val corrected = corrections[index]?.let { cell.copy(raw = it, uncertain = false) } ?: cell
+        val corrected = reviewCell(index, cell)
         if (excluded[index] == true) null else resolveScanCell(corrected, shifts, categories)
     }
     val selection = selectImportableRecords(accepted, existing)
@@ -224,23 +251,52 @@ internal fun SmartScanPage(
             ToggleRow("Enhance contrast", adjustment.contrast) { adjustments[page] = adjustment.copy(contrast = it) }
         }
         if (pages.isNotEmpty() || tables.isNotEmpty()) {
-            Field(startMonth, { startMonth = it.take(7) }, "Roster start month (YYYY-MM)")
-            ExpressiveChoices(listOf("Calendar month", "21st to 20th"), cycle, { cycle = it })
+            if (templates.isNotEmpty() && !busy) {
+                Text("Saved layouts", style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Switch(checked = template != null, onCheckedChange = { checked ->
+                        chooseLayout(templates.firstOrNull().takeIf { checked })
+                    })
+                    Text("Use a saved layout")
+                }
+                if (template != null) {
+                    ExpressiveChoices(templates.map { it.name }, template.name, { name ->
+                        chooseLayout(templates.firstOrNull { it.name == name })
+                    }, motion = motion)
+                    TextButton(onClick = { removingTemplate = true }) { Text("Remove selected layout") }
+                }
+            }
+            Field(startMonth, { value ->
+                if (!busy) {
+                    startMonth = value.take(7)
+                    clearRows()
+                }
+            }, "Roster start month (YYYY-MM)")
+            val periods = listOf(1, 21, defaultCycle, cycle).distinct()
+            fun cycleLabel(day: Int) = if (day == 1) "Calendar month" else "$day to ${day - 1}"
+            ExpressiveChoices(periods.map { cycleLabel(it) }, cycleLabel(cycle), { label ->
+                if (!busy) {
+                    cycle = periods.first { cycleLabel(it) == label }
+                    clearRows()
+                }
+            }, motion = motion)
             ExpressiveChoices(listOf("Dates across", "Dates down"), if (orientation == ScanOrientation.HORIZONTAL) "Dates across" else "Dates down",
-                { orientation = if (it == "Dates across") ScanOrientation.HORIZONTAL else ScanOrientation.VERTICAL })
+                {
+                    if (!busy) {
+                        orientation = if (it == "Dates across") ScanOrientation.HORIZONTAL else ScanOrientation.VERTICAL
+                        clearRows()
+                    }
+                }, motion = motion)
             val month = runCatching { YearMonth.parse(startMonth) }.getOrNull()
             val isStructured = tables.isNotEmpty()
             Button(enabled = !busy && month != null, onClick = {
-                val chosenPeriod = rosterDays(requireNotNull(month), if (cycle == "Calendar month") 1 else 21)
+                val chosenPeriod = rosterDays(requireNotNull(month), cycle)
                 val currentPages = pages
                 val sourceTables = tables
                 val options = adjustments.toMap()
                 val layout = orientation
                 runAction(null, {}, {
-                    selected = -1
-                    corrections.clear()
-                    excluded.clear()
-                    employees = emptyList()
+                    clearRows()
                     try {
                         val output = mutableListOf<ScanEmployee>()
                         if (sourceTables.isNotEmpty()) {
@@ -268,16 +324,20 @@ internal fun SmartScanPage(
         if (employees.isNotEmpty()) {
             Text("Choose your employee row", style = MaterialTheme.typography.titleMedium)
             employees.forEachIndexed { i, employee ->
+                val saved = suggestedRow == i
                 FilterChip(selected == i, onClick = {
                     selected = i; page = employee.page; corrections.clear(); excluded.clear()
-                }, label = { Text(if (pages.isEmpty()) employee.label else "Page ${employee.page + 1} · ${employee.label}") })
+                }, label = {
+                    val label = if (pages.isEmpty()) employee.label else "Page ${employee.page + 1} · ${employee.label}"
+                    Text(if (saved) "$label · Saved row" else label)
+                })
             }
         }
         if (row != null) {
             Text("${row.label} · ${row.cells.first().day} to ${row.cells.last().day}")
             row.cells.forEachIndexed { index, cell ->
-                val edited = corrections[index] ?: cell.raw
-                val corrected = corrections[index]?.let { cell.copy(raw = it, uncertain = false) } ?: cell
+                val corrected = reviewCell(index, cell)
+                val edited = corrected.raw
                 val valid = resolveScanCell(corrected, shifts, categories)
                 ToneCard {
                     Text(cell.day.toString(), style = MaterialTheme.typography.titleMedium)
@@ -290,6 +350,7 @@ internal fun SmartScanPage(
                         valid.key in existing -> Text("Existing record · will be kept")
                         valid.key in selection.conflicts -> Text("Duplicate date · exclude the competing result to import")
                     }
+                    if (corrected.raw != cell.raw) Text("Original · ${cell.raw}")
                     Field(edited, { corrections[index] = it.take(60) }, "Shift code")
                     if (valid == null) {
                         ExpressiveChoices(listOf("OFF", "PH") + categories.map { "LEAVE:${it.name}" }, edited,
@@ -301,10 +362,46 @@ internal fun SmartScanPage(
         if (row != null) {
             Text("${available.size} ready · ${selection.existing} existing · ${selection.conflicts.size} duplicate keys · ${row.cells.size - accepted.size} excluded")
             Button(enabled = available.isNotEmpty() && !busy, onClick = { confirmation = true }) { Text("Review import") }
+            TextButton(enabled = !busy && templates.size < 12, onClick = {
+                templateName = ""
+                savingTemplate = true
+            }) { Text("Save as a local layout") }
         }
         TextButton(onClick = manual) { Text("Manual entry and import options") }
     }
 
+    if (savingTemplate && row != null) AlertDialog(
+        onDismissRequest = { savingTemplate = false },
+        title = { Text("Save this roster layout") },
+        text = {
+            Column {
+                Text("Keep this employee label, layout and reviewed code mappings on this device.")
+                Field(templateName, { templateName = it.take(40) }, "Layout name")
+            }
+        },
+        confirmButton = {
+            val name = templateName.trim()
+            TextButton(enabled = !busy && name.isNotEmpty() && templates.none { it.name.equals(name, true) }, onClick = {
+                val codes = approvedRosterCodes(row, corrections.filterKeys { excluded[it] != true }, shifts, categories)
+                val layout = RosterTemplate(name, orientation.name, cycle, row.label.take(200), row.page, codes)
+                runAction("Layout saved", { savingTemplate = false }, { saveTemplates { it + layout } })
+            }) { Text("Save layout") }
+        },
+        dismissButton = { TextButton(onClick = { savingTemplate = false }) { Text("Cancel") } },
+    )
+    if (removingTemplate && template != null) AlertDialog(
+        onDismissRequest = { removingTemplate = false },
+        title = { Text("Remove ${template.name}?") },
+        text = { Text("This removes the saved layout from this device.") },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = {
+                runAction("Layout removed", { removingTemplate = false; chooseLayout(null) }, {
+                    saveTemplates { saved -> saved.filterNot { it.name == template.name } }
+                })
+            }) { Text("Remove layout") }
+        },
+        dismissButton = { TextButton(onClick = { removingTemplate = false }) { Text("Cancel") } },
+    )
     if (confirmation) AlertDialog(
         onDismissRequest = { confirmation = false },
         title = { Text("Import reviewed duties?") },
