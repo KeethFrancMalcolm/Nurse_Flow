@@ -13,18 +13,32 @@ report=build-artifacts/smoke-report/emulator-startup.txt
 
 mkdir -p "$(dirname "$report")"
 printf 'device_api=%s\n' "$api" > "$report"
-sdkmanager --sdk_root="$sdk_root" --install platform-tools emulator "$image"
-printf 'no\n' | avdmanager create avd --name nurseflow-ci --package "$image" --device pixel_6
+prepare() {
+  local stage="$1"
+  shift
+  local status=0
+  "$@" || status=$?
+  if ((status != 0)); then
+    printf 'emulator_startup=preflight_failed\nemulator_preflight_stage=%s\nemulator_preflight_exit=%s\n' \
+      "$stage" "$status" >> "$report"
+    echo "::error::Hosted emulator setup failed at $stage (exit $status, API $api)."
+    exit "$status"
+  fi
+}
 
-emulator -version
-if ! emulator -accel-check; then
+prepare sdk_install sdkmanager --sdk_root="$sdk_root" --install platform-tools emulator "$image"
+printf 'no\n' | prepare avd_create avdmanager create avd --name nurseflow-ci --package "$image" --device pixel_6
+
+emulator_binary="$sdk_root/emulator/emulator"
+prepare emulator_version "$emulator_binary" -version
+if ! "$emulator_binary" -accel-check; then
   echo "emulator_startup=acceleration_unavailable" >> "$report"
   echo "::error::The Android emulator could not use hardware acceleration on the hosted runner."
   exit 1
 fi
-adb start-server
+prepare adb_server adb start-server
 
-emulator @nurseflow-ci -port 5554 -accel on -no-snapshot -no-window \
+"$emulator_binary" @nurseflow-ci -port 5554 -accel on -no-snapshot -no-window \
   -gpu swiftshader -noaudio -no-boot-anim -camera-back none \
   -partition-size 4096 > "$log" 2>&1 &
 emulator_pid=$!
