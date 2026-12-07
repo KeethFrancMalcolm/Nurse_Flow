@@ -6,6 +6,10 @@ The clean Part 1 base is `dfe819e` on the local `chatgpt/nurseflow-overhaul` bra
 
 The resumed run passed all 30 Android unit and Robolectric tests, debug assembly and lint (0 errors, 68 warnings). All 17 local Firestore rules tests passed, including the new connected access rule. Pending qualification includes scanner safeguards and tests, holiday refresh and source boundaries, connected rules tests, device coverage and final signed artifact verification.
 
+### SmartScan review checkpoint
+
+OCR, CSV, TSV and XLSX now feed one employee/date review. Five focused tests cover vertical and horizontal layouts, cross-month headers, multiple sheets, quoted fields, blank and low-confidence cells, and duplicate or existing keys. Printed OCR keeps low-confidence cells out of the import until reviewed explicitly. The test tokens are synthetic and do not establish ML Kit recognition quality on an Android device.
+
 ## Part 1 standalone rebuild
 
 Branch: `chatgpt/nurseflow-overhaul`. Started from the latest local Phase 1A checkpoint `bed94ad441d1d8e8ac9907fe11f8fad03cb9e7a1`.

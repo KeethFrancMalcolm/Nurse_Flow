@@ -25,8 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.example.ai.RosterAiScannerService
 import com.example.data.personal.readPersonalDocument
-import com.example.data.personal.readRosterCsv
-import com.example.data.personal.readWorksheetGrid
 import com.example.data.scan.*
 import com.example.domain.personal.*
 import com.example.domain.scan.*
@@ -51,7 +49,7 @@ internal fun SmartScanPage(
     val shifts = records.shiftDefinitions()
     val categories = records.leaveCategories()
     val existing = records.mapTo(hashSetOf()) { it.key }
-    var state by rememberSaveable { mutableStateOf("Choose a roster") }
+    var state by remember { mutableStateOf("Choose a roster") }
     var startMonth by rememberSaveable { mutableStateOf(YearMonth.now().toString()) }
     var cycle by rememberSaveable { mutableStateOf("Calendar month") }
     var orientation by rememberSaveable { mutableStateOf(ScanOrientation.HORIZONTAL) }
@@ -60,8 +58,7 @@ internal fun SmartScanPage(
     val adjustments = remember { mutableStateMapOf<Int, PageAdjustment>() }
     var employees by remember { mutableStateOf<List<ScanEmployee>>(emptyList()) }
     var selected by remember { mutableIntStateOf(-1) }
-    var structured by remember { mutableStateOf<List<PersonalRecord>>(emptyList()) }
-    var skipped by remember { mutableIntStateOf(0) }
+    var tables by remember { mutableStateOf<List<RosterTable>>(emptyList()) }
     val corrections = remember { mutableStateMapOf<Int, String>() }
     val excluded = remember { mutableStateMapOf<Int, Boolean>() }
     var confirmation by remember { mutableStateOf(false) }
@@ -76,8 +73,7 @@ internal fun SmartScanPage(
         selected = -1
         corrections.clear()
         excluded.clear()
-        structured = emptyList()
-        skipped = 0
+        tables = emptyList()
     }
 
     suspend fun load(uri: android.net.Uri) {
@@ -97,19 +93,15 @@ internal fun SmartScanPage(
                 val loaded = RosterAiScannerService().loadDocumentForPreview(resolver, uri)
                 pages = loaded.previewBitmaps
                 if (workbook) {
-                    val preview = withContext(Dispatchers.Default) { readWorksheetGrid(requireNotNull(loaded.tabularGridText), shifts) }
-                    structured = preview.records
-                    skipped = preview.skipped
-                    state = "Reviewing structured rows"
+                    tables = withContext(Dispatchers.Default) { readRosterWorksheets(requireNotNull(loaded.tabularGridText)) }
+                    state = "Choose the roster period and orientation"
                 } else state = "Adjust the document before recognition"
             } else {
-                val preview = withContext(Dispatchers.IO) {
+                tables = withContext(Dispatchers.IO) {
                     val text = requireNotNull(resolver.openInputStream(uri)).readPersonalDocument()
-                    readRosterCsv(if (text.lineSequence().firstOrNull()?.contains('\t') == true) text.replace('\t', ',') else text, shifts)
+                    listOf(readDelimitedRoster(text))
                 }
-                structured = preview.records
-                skipped = preview.skipped
-                state = "Reviewing structured rows"
+                state = "Choose the roster period and orientation"
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -143,12 +135,12 @@ internal fun SmartScanPage(
     }
 
     val row = employees.getOrNull(selected)
-    val accepted = if (row == null) structured else row.cells.mapIndexedNotNull { i, cell ->
-        if (excluded[i] == true) null else resolveScanCell(cell.copy(raw = corrections[i] ?: cell.raw), shifts, categories)
+    val accepted = row?.cells.orEmpty().mapIndexedNotNull { index, cell ->
+        val corrected = corrections[index]?.let { cell.copy(raw = it, uncertain = false) } ?: cell
+        if (excluded[index] == true) null else resolveScanCell(corrected, shifts, categories)
     }
-    val unique = accepted.distinctBy { it.key }
-    val available = unique.filter { it.key !in existing }
-    val duplicates = accepted.size - available.size
+    val selection = selectImportableRecords(accepted, existing)
+    val available = selection.available
 
     Page(title = "SmartScan", back = close) {
         ToneCard(MaterialTheme.colorScheme.surfaceContainerHigh) {
@@ -230,15 +222,20 @@ internal fun SmartScanPage(
                 TextButton(onClick = { adjustments[page] = adjustment.copy(corners = fullPage) }) { Text("Reset corners") }
             }
             ToggleRow("Enhance contrast", adjustment.contrast) { adjustments[page] = adjustment.copy(contrast = it) }
+        }
+        if (pages.isNotEmpty() || tables.isNotEmpty()) {
             Field(startMonth, { startMonth = it.take(7) }, "Roster start month (YYYY-MM)")
             ExpressiveChoices(listOf("Calendar month", "21st to 20th"), cycle, { cycle = it })
             ExpressiveChoices(listOf("Dates across", "Dates down"), if (orientation == ScanOrientation.HORIZONTAL) "Dates across" else "Dates down",
                 { orientation = if (it == "Dates across") ScanOrientation.HORIZONTAL else ScanOrientation.VERTICAL })
             val month = runCatching { YearMonth.parse(startMonth) }.getOrNull()
+            val isStructured = tables.isNotEmpty()
             Button(enabled = !busy && month != null, onClick = {
                 val chosenPeriod = rosterDays(requireNotNull(month), if (cycle == "Calendar month") 1 else 21)
                 val currentPages = pages
+                val sourceTables = tables
                 val options = adjustments.toMap()
+                val layout = orientation
                 runAction(null, {}, {
                     selected = -1
                     corrections.clear()
@@ -246,13 +243,16 @@ internal fun SmartScanPage(
                     employees = emptyList()
                     try {
                         val output = mutableListOf<ScanEmployee>()
-                        for ((index, original) in currentPages.withIndex()) {
+                        if (sourceTables.isNotEmpty()) {
+                            state = "Reading structured rows…"
+                            output += withContext(Dispatchers.Default) { interpretRosterTables(sourceTables, chosenPeriod, layout) }
+                        } else for ((index, original) in currentPages.withIndex()) {
                             state = "Processing page ${index + 1} of ${currentPages.size}…"
                             val config = options[index] ?: PageAdjustment()
                             val prepared = prepareRosterPage(original, config.rotation, config.contrast, config.corners)
                             try {
                                 val tokens = recognizeRosterPage(prepared)
-                                output += withContext(Dispatchers.Default) { interpretRoster(tokens, chosenPeriod, index, orientation) }
+                                output += withContext(Dispatchers.Default) { interpretRoster(tokens, chosenPeriod, index, layout) }
                             } finally { prepared.recycle() }
                         }
                         employees = output
@@ -263,25 +263,33 @@ internal fun SmartScanPage(
                         state = "Recognition failed. Adjust the document or enter duties manually."
                     }
                 })
-            }) { Text("Recognize roster") }
+            }) { Text(if (isStructured) "Review structured roster" else "Recognize roster") }
         }
         if (employees.isNotEmpty()) {
             Text("Choose your employee row", style = MaterialTheme.typography.titleMedium)
             employees.forEachIndexed { i, employee ->
                 FilterChip(selected == i, onClick = {
                     selected = i; page = employee.page; corrections.clear(); excluded.clear()
-                }, label = { Text("Page ${employee.page + 1} · ${employee.label}") })
+                }, label = { Text(if (pages.isEmpty()) employee.label else "Page ${employee.page + 1} · ${employee.label}") })
             }
         }
         if (row != null) {
             Text("${row.label} · ${row.cells.first().day} to ${row.cells.last().day}")
             row.cells.forEachIndexed { index, cell ->
                 val edited = corrections[index] ?: cell.raw
-                val valid = resolveScanCell(cell.copy(raw = edited), shifts, categories)
+                val corrected = corrections[index]?.let { cell.copy(raw = it, uncertain = false) } ?: cell
+                val valid = resolveScanCell(corrected, shifts, categories)
                 ToneCard {
                     Text(cell.day.toString(), style = MaterialTheme.typography.titleMedium)
-                    if (valid == null) Text(if (cell.raw.isBlank()) "Missing cell · excluded" else "Unrecognized code · excluded",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    when {
+                        corrected.uncertain -> {
+                            Text("Low recognition confidence · excluded")
+                            TextButton(onClick = { corrections[index] = edited }) { Text("I checked this value") }
+                        }
+                        valid == null -> Text(if (edited.isBlank()) "Missing cell · excluded" else "Unrecognized code · excluded")
+                        valid.key in existing -> Text("Existing record · will be kept")
+                        valid.key in selection.conflicts -> Text("Duplicate date · exclude the competing result to import")
+                    }
                     Field(edited, { corrections[index] = it.take(60) }, "Shift code")
                     if (valid == null) {
                         ExpressiveChoices(listOf("OFF", "PH") + categories.map { "LEAVE:${it.name}" }, edited,
@@ -289,11 +297,9 @@ internal fun SmartScanPage(
                     } else ToggleRow("Include this date", excluded[index] != true) { excluded[index] = !it }
                 }
             }
-        } else if (structured.isNotEmpty()) {
-            structured.forEach { record -> if (record is Duty) Text("${record.date} · ${record.label}") }
         }
-        if (row != null || structured.isNotEmpty()) {
-            Text("${available.size} ready · $duplicates existing or duplicate · ${(row?.cells?.size ?: accepted.size) - accepted.size + skipped} excluded")
+        if (row != null) {
+            Text("${available.size} ready · ${selection.existing} existing · ${selection.conflicts.size} duplicate keys · ${row.cells.size - accepted.size} excluded")
             Button(enabled = available.isNotEmpty() && !busy, onClick = { confirmation = true }) { Text("Review import") }
         }
         TextButton(onClick = manual) { Text("Manual entry and import options") }

@@ -20,7 +20,7 @@ internal suspend fun recognizeRosterPage(bitmap: Bitmap): List<ScanToken> {
         recognizer.process(InputImage.fromBitmap(bitmap, 0)).await().textBlocks.flatMap { block ->
             block.lines.flatMap { line -> line.elements.mapNotNull { element ->
                 val rect = element.boundingBox ?: return@mapNotNull null
-                ScanToken(element.text, rect.exactCenterX(), rect.exactCenterY(), rect.width().toFloat(), rect.height().toFloat())
+                ScanToken(element.text, rect.exactCenterX(), rect.exactCenterY(), rect.width().toFloat(), rect.height().toFloat(), element.confidence)
             } }
         }
     } finally { recognizer.close() }
@@ -34,6 +34,15 @@ internal suspend fun prepareRosterPage(
     val width = bitmap.width
     val height = bitmap.height
     val polygon = FloatArray(8) { i -> corners[i] * if (i % 2 == 0) width else height }
+    // A self-intersecting crop or near-zero area makes recognition unreliable.
+    val turns = (0..3).map { i ->
+        val a = 2 * i
+        val b = 2 * ((i + 1) % 4)
+        val c = 2 * ((i + 2) % 4)
+        (polygon[b] - polygon[a]) * (polygon[c + 1] - polygon[b + 1]) -
+            (polygon[b + 1] - polygon[a + 1]) * (polygon[c] - polygon[b])
+    }
+    require(turns.all { it > width * height * .01f }) { "Invalid crop corners" }
     val matrix = Matrix()
     val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val ok = matrix.setPolyToPoly(polygon, 0, floatArrayOf(0f, 0f, width.toFloat(), 0f,

@@ -5,10 +5,14 @@ import java.time.LocalDate
 import java.util.Locale
 import kotlin.math.abs
 
-internal data class ScanToken(val text: String, val x: Float, val y: Float, val width: Float, val height: Float)
-internal data class ScanCell(val day: LocalDate, val raw: String)
+internal data class ScanToken(
+    val text: String, val x: Float, val y: Float, val width: Float, val height: Float, val confidence: Float = 1f,
+)
+internal data class ScanCell(val day: LocalDate, val raw: String, val uncertain: Boolean = false)
 internal data class ScanEmployee(val page: Int, val label: String, val cells: List<ScanCell>)
 internal enum class ScanOrientation { HORIZONTAL, VERTICAL }
+
+private const val MIN_CONFIDENCE = 0.72f
 
 internal fun interpretRoster(
     tokens: List<ScanToken>,
@@ -18,7 +22,7 @@ internal fun interpretRoster(
 ): List<ScanEmployee> {
     if (tokens.size < 5 || period.isEmpty()) return emptyList()
     val transposed = if (orientation == ScanOrientation.HORIZONTAL) tokens else tokens.map {
-        ScanToken(it.text, it.y, it.x, it.height, it.width)
+        ScanToken(it.text, it.y, it.x, it.height, it.width, it.confidence)
     }
     val height = transposed.map { it.height }.filter { it > 0 }.sorted().let { it.getOrNull(it.size / 2) ?: 12f }
     val rows = mutableListOf<MutableList<ScanToken>>()
@@ -28,7 +32,7 @@ internal fun interpretRoster(
         else rows.add(mutableListOf(token))
     }
     val headers = rows.map { row -> row.sortedBy { it.x }.mapNotNull { token ->
-        parseHeaderDate(token.text, period)?.let { token to it }
+        if (token.confidence < MIN_CONFIDENCE) null else parseHeaderDate(token.text, period)?.let { token to it }
     } }
     val headerIndex = headers.indices.firstOrNull {
         val dates = headers[it].map { header -> header.second }
@@ -45,13 +49,14 @@ internal fun interpretRoster(
         if (label.isBlank()) return@mapNotNull null
         val cells = columns.map { (token, day) ->
             val matches = row.filter { abs(it.x - token.x) <= gap * 0.46f }
-            ScanCell(day, matches.sortedBy { it.x }.joinToString(" ") { it.text }.trim())
+            ScanCell(day, matches.sortedBy { it.x }.joinToString(" ") { it.text }.trim(),
+                uncertain = matches.any { it.confidence < MIN_CONFIDENCE })
         }
         if (cells.all { it.raw.isBlank() }) null else ScanEmployee(page, label, cells)
     }
 }
 
-private fun parseHeaderDate(text: String, period: List<LocalDate>): LocalDate? {
+internal fun parseHeaderDate(text: String, period: List<LocalDate>): LocalDate? {
     val clean = text.trim().trimEnd('.', ',')
     runCatching { LocalDate.parse(clean) }.getOrNull()?.let { return it.takeIf { it in period } }
     clean.toIntOrNull()?.let { number -> return period.singleOrNull { it.dayOfMonth == number } }
@@ -65,6 +70,7 @@ private fun parseHeaderDate(text: String, period: List<LocalDate>): LocalDate? {
 private val holidayCodes = setOf("PH", "HOL", "HOLIDAY")
 
 internal fun resolveScanCell(cell: ScanCell, shifts: List<Shift>, leave: List<LeaveCategory>): PersonalRecord? {
+    if (cell.uncertain) return null
     val value = cell.raw.trim().uppercase(Locale.ROOT)
     val day = cell.day.toString()
     if (value == "OFF") return Duty(day, emptyList(), DutyKind.OFF)
@@ -79,4 +85,19 @@ internal fun resolveScanCell(cell: ScanCell, shifts: List<Shift>, leave: List<Le
     val selected = tokens.map { code -> shifts.find { it.code == code } ?: return null }
     if (selected.distinctBy { it.code }.size != selected.size) return null
     return Duty(day, selected)
+}
+
+
+internal data class ScanImportSelection(
+    val available: List<PersonalRecord>, val conflicts: Set<String>, val existing: Int,
+)
+
+internal fun selectImportableRecords(records: List<PersonalRecord>, existingKeys: Set<String>): ScanImportSelection {
+    val candidates = records.groupBy { it.key }
+    val conflicts = candidates.filter { (key, values) -> key !in existingKeys && values.size > 1 }.keys
+    return ScanImportSelection(
+        available = candidates.filterKeys { it !in existingKeys && it !in conflicts }.values.map { it.single() },
+        conflicts = conflicts,
+        existing = records.count { it.key in existingKeys },
+    )
 }
