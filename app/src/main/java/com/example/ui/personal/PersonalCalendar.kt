@@ -3,7 +3,18 @@ package com.example.ui.personal
 import androidx.compose.ui.res.stringResource
 import com.example.R
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.example.ui.theme.LocalDarkAppearance
+import com.example.data.personal.RegionalHoliday
+import java.time.YearMonth
+import java.time.Month
+import java.time.format.TextStyle
+
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,67 +43,8 @@ import java.util.Locale
 internal fun formattedDate(day: LocalDate): String = day.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()))
 
 @Composable
-internal fun HomePage(
-    prefs: PersonalPreferences, data: List<PersonalRecord>, report: PersonalReport, hasDraft: Boolean,
-    onPaint: () -> Unit, onOvertime: () -> Unit, onLeave: () -> Unit, onImport: () -> Unit,
-) {
-    val today = LocalDate.now()
-    val duties = data.filterIsInstance<Duty>()
-    val current = duties.filter { it.date == today.toString() }
-    val leave = data.filterIsInstance<Leave>().firstOrNull { it.includes(today.toString()) }
-    val holiday = data.filterIsInstance<Holiday>().firstOrNull { it.date == today.toString() }
-    val upcoming = duties.filter { it.date > today.toString() && it.kind != DutyKind.OFF }.minByOrNull { it.date }
-    val upcomingIntervals = duties.filter { it.date >= today.minusDays(1).toString() }
-        .flatMap(Duty::intervals).sortedBy { it.start }
-    val conflict = upcomingIntervals.zipWithNext().firstOrNull { (first, second) ->
-        second.start.toLocalDate() >= today &&
-            java.time.temporal.ChronoUnit.MINUTES.between(first.end, second.start) < prefs.restHours * 60
-    }
-    Page(title = "NurseFlow") {
-        Text(stringResource(R.string.personal_self_managed), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-        ToneCard(MaterialTheme.colorScheme.primaryContainer) {
-            IconTile(Icons.Rounded.CalendarMonth, MaterialTheme.colorScheme.surface, 50)
-            Text("Today · ${formattedDate(today)}", style = MaterialTheme.typography.titleMedium)
-            Text(
-                current.joinToString(" · ") { it.label }.ifBlank { leave?.category ?: "No duty planned" },
-                style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold,
-            )
-            current.flatMap { it.shifts }.forEach { Text("${it.name} · ${it.start}–${it.end}") }
-            if (holiday != null) Text(holiday.name)
-            Text(if (upcoming == null) "No upcoming duty" else "Next · ${upcoming.label} on ${formattedDate(LocalDate.parse(upcoming.date))}")
-        }
-        Text("Current roster period: ${report.period}", style = MaterialTheme.typography.titleMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ToneCard(MaterialTheme.colorScheme.secondaryContainer, Modifier.weight(1f)) {
-                Text(report.scheduled.asHours(), style = MaterialTheme.typography.headlineSmall)
-                Text(stringResource(R.string.personal_scheduled))
-            }
-            ToneCard(MaterialTheme.colorScheme.tertiaryContainer, Modifier.weight(1f)) {
-                Text(report.overtime.asHours(), style = MaterialTheme.typography.headlineSmall)
-                Text(stringResource(R.string.personal_personal_overtime))
-            }
-        }
-        if (conflict != null) ToneCard(MaterialTheme.colorScheme.errorContainer) {
-            val (first, second) = conflict
-            Text(if (second.start < first.end) "Upcoming duties overlap" else "Short rest between duties")
-            Text("Review duties around ${formattedDate(second.start.toLocalDate())}.")
-        }
-        Button(onClick = onPaint, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Rounded.Brush, null)
-            Spacer(Modifier.width(8.dp))
-            Text(if (hasDraft) "Resume duty painting" else "Paint duties")
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            FilledTonalButton(onOvertime, Modifier.weight(1f)) { Text(stringResource(R.string.personal_log_overtime)) }
-            FilledTonalButton(onLeave, Modifier.weight(1f)) { Text(stringResource(R.string.personal_record_leave)) }
-        }
-        TextButton(onClick = onImport) { Text(stringResource(R.string.personal_import_a_roster)) }
-    }
-}
-
-@Composable
 internal fun CalendarPage(
-    period: List<LocalDate>, data: List<PersonalRecord>, selected: String,
+    period: List<LocalDate>, data: List<PersonalRecord>, selected: String, regional: List<RegionalHoliday>,
     onDate: (String) -> Unit, onStep: (Long) -> Unit, onPaint: () -> Unit,
     onEdit: (String, PersonalRecord?) -> Unit,
 ) {
@@ -102,7 +54,7 @@ internal fun CalendarPage(
     val report = monthlySummary(data, period)
     Page(title = "Calendar") {
         PeriodHeader(period, onStep)
-        CalendarGrid(period, duties, leave, holidays, setOf(selected), onDate)
+        CalendarGrid(period, duties, leave, holidays, regional, setOf(selected), onDate)
         Text(report, style = MaterialTheme.typography.titleMedium)
         Button(onPaint, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Rounded.Brush, null); Spacer(Modifier.width(8.dp)); Text(stringResource(R.string.personal_paint_duties))
@@ -122,6 +74,9 @@ internal fun CalendarPage(
                 TextButton(onClick = { onEdit("leave", it) }) { Text("${it.category} leave") }
             }
             val holiday = holidays.find { it.date == selected }
+            regional.filter { it.date.toString() == selected }.forEach {
+                Text("${it.name} · ${it.category}", style = MaterialTheme.typography.labelLarge)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (current.none { it.slot.isEmpty() }) TextButton(onClick = { onEdit("duty", null) }) { Text(stringResource(R.string.personal_set_duty)) }
                 TextButton(onClick = { onEdit("additional", null) }) { Text(stringResource(R.string.personal_additional_duty)) }
@@ -136,18 +91,104 @@ private fun monthlySummary(data: List<PersonalRecord>, period: List<LocalDate>):
     return "${minutes.asHours()} scheduled this period"
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PeriodHeader(period: List<LocalDate>, step: (Long) -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    val current = YearMonth.from(period.first())
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
         IconButton(onClick = { step(-1) }) { Icon(Icons.Rounded.ChevronLeft, "Previous period") }
-        Text("${formattedDate(period.first())} – ${formattedDate(period.last())} ${period.last().year}", style = MaterialTheme.typography.titleMedium)
+        TextButton(onClick = { open = true }) {
+            Text("${formattedDate(period.first())} – ${formattedDate(period.last())} ${period.last().year}",
+                style = MaterialTheme.typography.titleMedium)
+        }
         IconButton(onClick = { step(1) }) { Icon(Icons.Rounded.ChevronRight, "Next period") }
+    }
+    if (open) {
+        var year by rememberSaveable { mutableStateOf(current.year.toString()) }
+        val chosenYear = year.toIntOrNull()?.takeIf { it in 1900..2200 }
+        val today = LocalDate.now()
+        val thisMonth = YearMonth.from(today)
+        val jump: (YearMonth) -> Unit = { target ->
+            step(java.time.temporal.ChronoUnit.MONTHS.between(current, target))
+            open = false
+        }
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text("Jump to roster period") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { year = ((chosenYear ?: current.year) - 1).coerceAtLeast(1900).toString() }) {
+                            Icon(Icons.Rounded.ChevronLeft, "Previous year")
+                        }
+                        OutlinedTextField(year, { year = it.filter(Char::isDigit).take(4) },
+                            Modifier.weight(1f), singleLine = true, label = { Text("Year") },
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                        IconButton(onClick = { year = ((chosenYear ?: current.year) + 1).coerceAtMost(2200).toString() }) {
+                            Icon(Icons.Rounded.ChevronRight, "Next year")
+                        }
+                    }
+                    Month.entries.chunked(3).forEach { row ->
+                        Row {
+                            row.forEach { month ->
+                                val selected = month == current.month && chosenYear == current.year
+                                val now = month == thisMonth.month && chosenYear == thisMonth.year
+                                val name = month.getDisplayName(TextStyle.SHORT, Locale.getDefault()) + if (now) " •" else ""
+                                if (selected) FilledTonalButton({ chosenYear?.let { jump(YearMonth.of(it, month)) } },
+                                    Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text(name) }
+                                else TextButton({ chosenYear?.let { jump(YearMonth.of(it, month)) } }, Modifier.weight(1f),
+                                    enabled = chosenYear != null, contentPadding = PaddingValues(horizontal = 4.dp)) { Text(name) }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = {
+                jump(thisMonth.minusMonths(if (today.dayOfMonth < period.first().dayOfMonth) 1 else 0))
+            }) { Text("Today") } },
+            dismissButton = { TextButton(onClick = { open = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+internal fun RosterCell(
+    day: LocalDate, duty: List<Duty>, leave: Leave?, holidayNames: List<String>,
+    selected: Boolean, modifier: Modifier, onClick: () -> Unit,
+) {
+    val dark = LocalDarkAppearance.current
+    val colors = MaterialTheme.colorScheme
+    val segments = dutySegments(duty, leave, holidayNames.isNotEmpty(), dark)
+    val label = duty.joinToString("+") { it.label }.ifBlank { leave?.category?.take(3).orEmpty() }
+    val today = day == LocalDate.now()
+    val details = (listOf(day.toString(), label) + holidayNames).filter(String::isNotBlank).joinToString(", ")
+    Surface(
+        modifier = modifier, shape = RoundedCornerShape(11.dp),
+        color = colors.surfaceContainerLow,
+        contentColor = if (segments.isEmpty()) colors.onSurface else if (dark) Color.White else Color(0xFF17191A),
+        border = if (selected || today) BorderStroke(if (selected) 2.dp else 1.dp, colors.primary) else null,
+    ) {
+        Box(Modifier.fillMaxSize().clickable(onClick = onClick).semantics { contentDescription = details }) {
+            if (segments.isNotEmpty()) Canvas(Modifier.fillMaxSize()) {
+                val width = size.width / segments.size
+                segments.forEachIndexed { index, color ->
+                    drawRect(color, Offset(index * width, 0f), Size(width + 0.5f, size.height))
+                }
+            }
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(day.dayOfMonth.toString() + if (holidayNames.isEmpty()) "" else "•",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (selected || today) FontWeight.Bold else FontWeight.Normal)
+                if (label.isNotBlank()) Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+        }
     }
 }
 
 @Composable
 private fun CalendarGrid(
-    period: List<LocalDate>, duties: List<Duty>, leaves: List<Leave>, holidays: List<Holiday>,
+    period: List<LocalDate>, duties: List<Duty>, leaves: List<Leave>, holidays: List<Holiday>, regional: List<RegionalHoliday>,
     selected: Set<String>, onTap: (String) -> Unit, onStroke: ((Set<String>) -> Unit)? = null,
 ) {
     val cells = List(period.first().dayOfWeek.value - 1) { null } + period
@@ -197,36 +238,10 @@ private fun CalendarGrid(
                             val date = day.toString()
                             val duty = duties.filter { it.date == date }
                             val leave = leaves.firstOrNull { it.includes(date) }
-                            val holiday = holidays.any { it.date == date }
-                            val isSelected = date in selected || date in brushPreview
-                            val colors = duty.flatMap(Duty::shifts).map { Color(0xFF000000 or it.color.toLong(16)) }
-                            val label = duty.joinToString(" ") { it.label }.ifBlank { leave?.category?.take(3) ?: "" }
-                            val details = listOfNotNull(date, label.ifBlank { null }, "Public holiday".takeIf { holiday }).joinToString(", ")
-                            Surface(
-                                modifier = Modifier.weight(1f).height(cellHeight).padding(2.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                color = when {
-                                    isSelected -> MaterialTheme.colorScheme.primaryContainer
-                                    day == LocalDate.now() -> MaterialTheme.colorScheme.secondaryContainer
-                                    else -> MaterialTheme.colorScheme.surfaceContainerLow
-                                },
-                            ) {
-                                Column(
-                                    Modifier.clickable { onTap(date) }.semantics { contentDescription = details }.padding(vertical = 3.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                    Text(if (holiday) "${day.dayOfMonth}•" else day.dayOfMonth.toString(),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (isSelected || day == LocalDate.now()) FontWeight.Bold else FontWeight.Normal)
-                                    if (label.isNotBlank()) Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                                    if (colors.isNotEmpty()) Canvas(Modifier.fillMaxWidth().padding(horizontal = 5.dp).height(3.dp)) {
-                                        val span = size.width / colors.size
-                                        colors.forEachIndexed { i, color ->
-                                            drawRect(color, Offset(i * span, 0f), Size(span, size.height))
-                                        }
-                                    }
-                                }
-                            }
+                            val names = holidays.filter { it.date == date }.map { it.name } +
+                                regional.filter { it.date == day }.map { it.name }
+                            RosterCell(day, duty, leave, names, date in selected || date in brushPreview,
+                                Modifier.weight(1f).height(cellHeight).padding(2.dp)) { onTap(date) }
                         }
                     }
                 }
@@ -238,7 +253,8 @@ private fun CalendarGrid(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PaintPage(
-    period: List<LocalDate>, onStep: (Long) -> Unit, data: List<PersonalRecord>,
+    period: List<LocalDate>, onStep: (Long) -> Unit, data: List<PersonalRecord>, regional: List<RegionalHoliday>,
+    motion: Boolean,
     busy: Boolean, close: () -> Unit, feedback: () -> Unit,
     update: ((PaintDraft) -> PaintDraft) -> Unit, save: () -> Unit,
 ) {
@@ -246,6 +262,7 @@ internal fun PaintPage(
     val categories = data.leaveCategories()
     val draft = data.filterIsInstance<PaintDraft>().firstOrNull() ?: PaintDraft()
     var mode by rememberSaveable { mutableStateOf("Duty") }
+    var advanced by rememberSaveable { mutableStateOf(false) }
     var codes by rememberSaveable { mutableStateOf(listOf("M")) }
     var category by rememberSaveable { mutableStateOf("Annual") }
     var selection by rememberSaveable { mutableStateOf(listOf<String>()) }
@@ -271,18 +288,41 @@ internal fun PaintPage(
         draft.edits.values.mapNotNull { it.leave }
     Page(title = "Paint duties", back = close) {
         PeriodHeader(period, onStep)
-        CalendarGrid(period, duties, leave, data.filterIsInstance<Holiday>(), selection.toSet(), {
+        CalendarGrid(period, duties, leave, data.filterIsInstance<Holiday>(), regional, selection.toSet(), {
             if (mode == "Select" && it in selection) selection = selection - it else applyStroke(setOf(it))
         }, onStroke = applyStroke)
         Text("${minutesInDays(duties.flatMap(Duty::intervals), period).asHours()} scheduled · ${draft.edits.size} draft dates")
-        ChoiceRow(listOf("Duty", "OFF", "Leave", "Erase", "Select"), mode) { mode = it; feedback() }
-        if (mode == "Duty") {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(if (mode == "Select") "Selection tool · choose dates" else "Brush · tap a day or drag across the grid",
+            style = MaterialTheme.typography.labelLarge)
+        val tools = listOf("Morning", "Evening", "Night", "Full Day", "OFF", "Leave", "Erase")
+        val tool = if (mode != "Duty") mode else when (codes.toSet()) {
+            setOf("M") -> "Morning"; setOf("E") -> "Evening"; setOf("N") -> "Night"; setOf("M", "E") -> "Full Day"
+            else -> ""
+        }
+        ExpressiveChoices(tools, tool, { choice ->
+            feedback()
+            when (choice) {
+                "Morning", "Evening", "Night", "Full Day" -> {
+                    mode = "Duty"
+                    codes = when (choice) {
+                        "Morning" -> listOf("M"); "Evening" -> listOf("E"); "Night" -> listOf("N"); else -> listOf("M", "E")
+                    }
+                }
+                else -> mode = choice
+            }
+        }, motion = motion)
+        TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Hide advanced tools" else "Combined shifts and selection") }
+        if (advanced) {
+            ExpressiveChoices(listOf("Combine shifts", "Select"), if (mode == "Duty") "Combine shifts" else mode,
+                { mode = if (it == "Select") "Select" else "Duty"; feedback() }, motion = motion)
+            if (mode == "Duty") FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 shifts.forEach { shift ->
                     FilterChip(shift.code in codes, {
                         codes = if (shift.code in codes) codes - shift.code else codes + shift.code
                         feedback()
-                    }, label = { Text(shift.code) })
+                    }, label = { Text(shift.code) }, leadingIcon = {
+                        Box(Modifier.size(12.dp).background(semanticShift(shift, LocalDarkAppearance.current), RoundedCornerShape(4.dp)))
+                    })
                 }
             }
         }

@@ -58,9 +58,9 @@ internal fun RecordsPage(
                     }
                 }
                 val estimated = displayedOvertime.filter { it.hourlyRate != null }
-                if (estimated.isNotEmpty()) {
-                    val total = estimated.sumOf { (it.hourlyRate ?: 0.0) * it.minutes / 60 }
-                    Text("Estimated earnings (unofficial) · ${"%.2f".format(total)}")
+                estimated.groupBy { it.currency }.forEach { (currency, entries) ->
+                    val total = entries.sumOf { (it.hourlyRate ?: 0.0) * it.minutes / 60 }
+                    Text("Estimated earnings (unofficial) · $currency ${"%.2f".format(total)}")
                 }
             }
             "Leave" -> {

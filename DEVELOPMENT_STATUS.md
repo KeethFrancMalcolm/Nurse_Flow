@@ -1,5 +1,11 @@
 # Development status
 
+## Part 2 resumed implementation
+
+The clean Part 1 base is `dfe819e` on the local `chatgpt/nurseflow-overhaul` branch. The interrupted working tree contains the appearance resolver and onboarding preview, redesigned Home and painter, period navigation, bundled Sri Lankan holidays, overtime pickers and rate settings, local professional profile and photo editing, grouped settings, support and redaction, connected entry notice and access gate, and bundled printed-text OCR. Room schema and the existing development key were retained.
+
+The resumed run passed all 30 Android unit and Robolectric tests, debug assembly and lint (0 errors, 68 warnings). All 17 local Firestore rules tests passed, including the new connected access rule. Pending qualification includes scanner safeguards and tests, holiday refresh and source boundaries, connected rules tests, device coverage and final signed artifact verification.
+
 ## Part 1 standalone rebuild
 
 Branch: `chatgpt/nurseflow-overhaul`. Started from the latest local Phase 1A checkpoint `bed94ad441d1d8e8ac9907fe11f8fad03cb9e7a1`.

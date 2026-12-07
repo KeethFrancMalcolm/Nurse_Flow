@@ -5,6 +5,7 @@ const {
 } = require("@firebase/rules-unit-testing");
 const { test, before, after, beforeEach } = require("node:test");
 const fs = require("node:fs");
+const assert = require("node:assert/strict");
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
@@ -1900,3 +1901,25 @@ test("Security Audit: Valid QuickDutyRepositoryExt calendar writes, logAudit par
 
 
 
+
+test("Connected workspace access can be read only by the account owner and authorized administrators", async () => {
+  const account = testEnv.authenticatedContext(NURSE_A_UID).firestore();
+  const other = testEnv.authenticatedContext(NURSE_B_UID).firestore();
+  const admin = adminContext().firestore();
+  const unauthenticated = testEnv.unauthenticatedContext().firestore();
+  const path = db => db.collection("workspace_access").doc(NURSE_A_UID);
+  const membership = { active: true, teamId: "test-team" };
+
+  await assertFails(path(account).set(membership));
+  await assertFails(path(admin).set(membership));
+  await testEnv.withSecurityRulesDisabled(context => path(context.firestore()).set(membership));
+
+  const stored = await assertSucceeds(path(account).get());
+  assert.deepEqual(stored.data(), membership);
+  await assertSucceeds(path(admin).get());
+  await assertFails(path(other).get());
+  await assertFails(path(unauthenticated).get());
+  await assertFails(account.collection("workspace_access").get());
+  await assertFails(path(account).update({ active: false }));
+  await assertFails(path(admin).delete());
+});

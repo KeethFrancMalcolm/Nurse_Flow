@@ -69,6 +69,7 @@ internal data class Overtime(
     val end: String,
     val note: String,
     val hourlyRate: Double?,
+    val currency: String = "LKR",
 ) : PersonalRecord {
     override val key get() = "overtime:$id"
     val minutes get() = interval(date, start, end).minutes
@@ -136,6 +137,15 @@ internal data class PersonalPreferences(
     val quietStart: String = "22:00",
     val quietEnd: String = "07:00",
     val lastReminder: String = "",
+    val connectedNoticeAccepted: Boolean = false,
+    val estimateEarnings: Boolean = false,
+    val defaultHourlyRate: Double? = null,
+    val currency: String = "LKR",
+    val clock24Hour: Boolean = true,
+    val overtimeRates: Map<String, Double> = emptyMap(),
+    val professional: Map<String, String> = emptyMap(),
+    val photoVersion: String = "",
+
 )
 
 internal interface PersonalRepository {

@@ -3,6 +3,12 @@ package com.example.ui.personal
 import androidx.compose.ui.res.stringResource
 import com.example.R
 import android.Manifest
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import com.example.data.personal.sriLankaHolidays
+import com.example.support.SupportIntentHelper
+import com.example.config.DeveloperConfig
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,15 +32,20 @@ import com.example.domain.personal.*
 
 @Composable
 internal fun ProfilePage(
-    prefs: PersonalPreferences, onEdit: () -> Unit, onSettings: () -> Unit,
+    prefs: PersonalPreferences, owner: String, runAction: PersonalAction,
+    setPhotoVersion: suspend (String) -> Unit, onEdit: () -> Unit, onSettings: () -> Unit,
     onDocuments: () -> Unit, onHelp: () -> Unit, onCloud: () -> Unit,
 ) {
     Page(title = "Profile") {
         ToneCard(MaterialTheme.colorScheme.primaryContainer) {
-            IconTile(Icons.Rounded.Person, MaterialTheme.colorScheme.surface, 64)
+            PersonalAvatar(owner, prefs.photoVersion, 68)
+            ProfilePhotoActions(owner, prefs, runAction, setPhotoVersion)
             Text(prefs.name.ifBlank { "Your profile" }, style = MaterialTheme.typography.headlineMedium)
             if (prefs.designation.isNotBlank()) Text(prefs.designation)
             if (prefs.details.isNotBlank()) Text(prefs.details)
+            listOf("Nursing grade", "Hospital or workplace", "Ward or department").forEach {
+                prefs.professional[it]?.let { value -> Text(value, style = MaterialTheme.typography.bodyMedium) }
+            }
             Text(stringResource(R.string.personal_self_managed_private_to_this_device), style = MaterialTheme.typography.labelLarge)
             FilledTonalButton(onClick = onEdit) { Text(stringResource(R.string.personal_edit_profile)) }
         }
@@ -70,8 +81,9 @@ internal fun SettingsPage(
     prefs: PersonalPreferences, data: List<PersonalRecord>, close: () -> Unit,
     update: ((PersonalPreferences) -> PersonalPreferences) -> Unit,
     onEdit: (String, PersonalRecord?) -> Unit,
+    openScanner: () -> Unit, openDocuments: () -> Unit, openWorkspace: () -> Unit, openHelp: () -> Unit,
 ) {
-    var section by rememberSaveable { mutableStateOf("Calendar") }
+    var section by rememberSaveable { mutableStateOf("") }
     val initial = prefs.cycleDay.toString()
     var cycle by rememberSaveable(initial) { mutableStateOf(initial) }
     val initialRest = prefs.restHours.toString()
@@ -81,25 +93,70 @@ internal fun SettingsPage(
     val requestNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         granted -> if (granted) update { it.copy(reminders = true) }
     }
-    Page(title = "Settings", back = close) {
-        ChoiceRow(listOf("Calendar", "Look & feel", "Reminders", "Privacy"), section) { section = it }
-        when (section) {
-            "Look & feel" -> {
-                ToneCard(MaterialTheme.colorScheme.primaryContainer) {
-                    IconTile(Icons.Rounded.Palette, MaterialTheme.colorScheme.surface)
-                    Text(stringResource(R.string.personal_appearance), style = MaterialTheme.typography.titleLarge)
-                    ChoiceRow(listOf("System", "Light", "Dark", "AMOLED"), prefs.theme) { update { p -> p.copy(theme = it) } }
-                    if (supportsDynamic && prefs.theme != "AMOLED") ToggleRow("Material You colors", prefs.dynamic) {
-                        update { p -> p.copy(dynamic = it) }
+    val feedback = LocalHapticFeedback.current
+    BackHandler(enabled = section.isNotEmpty()) { section = "" }
+    if (section.isEmpty()) {
+        Page(title = "Settings", back = close) {
+            var search by rememberSaveable { mutableStateOf("") }
+            Field(search, { search = it }, "Find a setting")
+            val entries = listOf(
+                Triple("Calendar and duties", "Roster cycles, shifts and leave", Icons.Rounded.CalendarMonth),
+                Triple("Overtime and earnings", if (prefs.estimateEarnings) "${prefs.currency} estimates" else "Estimates off", Icons.Rounded.Schedule),
+                Triple("Appearance", "${prefs.theme}${if (prefs.dynamic) " · Material You" else ""}", Icons.Rounded.Palette),
+                Triple("Motion and haptics", "${prefs.haptics} feedback", Icons.Rounded.Vibration),
+                Triple("Notifications and reminders", if (prefs.reminders) "Duty reminders on" else "Duty reminders off", Icons.Rounded.Notifications),
+                Triple("Smart scanner", "On-device roster recognition", Icons.Rounded.AutoAwesome),
+                Triple("Holidays and regional settings", "Sri Lanka · 2025–2027", Icons.Rounded.Event),
+                Triple("Data and backup", "Reports, export and restore", Icons.Rounded.Folder),
+                Triple("Account and privacy", "Private personal records", Icons.Rounded.Lock),
+                Triple("Workspace and teams", "Self-managed workspace", Icons.Rounded.Groups),
+                Triple("Help and support", "FAQs and contact", Icons.Rounded.HelpOutline),
+                Triple("About", "NurseFlow ${BuildConfig.VERSION_NAME}", Icons.Rounded.Info),
+            )
+            for ((title, summary, icon) in entries.filter { "${it.first} ${it.second}".contains(search.trim(), true) }) {
+                ActionTile(title, icon, Modifier.fillMaxWidth(), summary, motion = prefs.motion) {
+                    when (title) {
+                        "Smart scanner" -> openScanner()
+                        "Data and backup" -> openDocuments()
+                        "Workspace and teams" -> openWorkspace()
+                        "Help and support", "About" -> openHelp()
+                        else -> section = title
                     }
                 }
-                ToneCard(MaterialTheme.colorScheme.secondaryContainer) {
-                    ToggleRow("Smooth motion", prefs.motion) { update { p -> p.copy(motion = it) } }
-                    Text(stringResource(R.string.personal_haptic_feedback), style = MaterialTheme.typography.titleMedium)
-                    ChoiceRow(listOf("Off", "Subtle", "Expressive"), prefs.haptics) { update { p -> p.copy(haptics = it) } }
-                }
             }
-            "Reminders" -> ToneCard(MaterialTheme.colorScheme.secondaryContainer) {
+        }
+        return
+    }
+    key(section) {
+    Page(title = section, back = { section = "" }) {
+        when (section) {
+            "Appearance" -> ToneCard(MaterialTheme.colorScheme.surfaceContainerHigh) {
+                AppearanceChoices(prefs.theme, { choice -> update { it.copy(theme = choice) } }, prefs.motion)
+                if (supportsDynamic) ToggleRow("Material You colors", prefs.dynamic) { enabled -> update { it.copy(dynamic = enabled) } }
+                else Text("Signature colors are used on this Android version.")
+            }
+            "Motion and haptics" -> ToneCard(MaterialTheme.colorScheme.surfaceContainerHigh) {
+                ToggleRow("Smooth motion", prefs.motion) { enabled -> update { it.copy(motion = enabled) } }
+                Text("Haptic feedback", style = MaterialTheme.typography.titleMedium)
+                ExpressiveChoices(listOf("Off", "Subtle", "Expressive"), prefs.haptics,
+                    { choice -> update { it.copy(haptics = choice) } }, motion = prefs.motion)
+                TextButton(enabled = prefs.haptics != "Off", onClick = {
+                    feedback.performHapticFeedback(if (prefs.haptics == "Expressive") HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove)
+                }) { Text("Preview feedback") }
+            }
+            "Overtime and earnings" -> OvertimeSettings(prefs, update)
+            "Holidays and regional settings" -> ToneCard {
+                Text("Sri Lanka", style = MaterialTheme.typography.titleLarge)
+                Text("Offline calendar · 2025–2027 · dataset revision ${sriLankaHolidays.revision}")
+                Text("Public, Poya and listed special bank holidays. Mercantile schedules and later gazette revisions require a verified source.")
+                TextButton(onClick = {
+                    SupportIntentHelper.launchExternalHttpsUrl(context, sriLankaHolidays.source, "Holiday source")
+                }) { Text("View source and revisions") }
+                TextButton(onClick = {
+                    SupportIntentHelper.launchExternalHttpsUrl(context, "https://documents.gov.lk/en/calendar.php", "Government calendar")
+                }) { Text("Open official calendar") }
+            }
+            "Notifications and reminders" -> ToneCard(MaterialTheme.colorScheme.secondaryContainer) {
                 Text(stringResource(R.string.personal_upcoming_duties), style = MaterialTheme.typography.titleLarge)
                 ToggleRow("Shift notifications", prefs.reminders) { enabled ->
                     if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -123,7 +180,7 @@ internal fun SettingsPage(
                     }
                 }
             }
-            "Calendar" -> {
+            "Calendar and duties" -> {
                 ToneCard(MaterialTheme.colorScheme.secondaryContainer) {
                     Text(stringResource(R.string.personal_roster_period), style = MaterialTheme.typography.titleLarge)
                     ChoiceRow(listOf("Calendar month", "21st to 20th", "Custom"), when (prefs.cycleDay) {
@@ -168,23 +225,43 @@ internal fun SettingsPage(
         }
     }
 }
+}
 
 @Composable
-internal fun HelpPage(close: () -> Unit) {
-    Page(title = "Help & about", back = close) {
-        ToneCard(MaterialTheme.colorScheme.primaryContainer) {
-            Text("NurseFlow ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleLarge)
-            Text(stringResource(R.string.personal_plan_your_duties_and_record_personal_overtime))
+private fun OvertimeSettings(prefs: PersonalPreferences, update: ((PersonalPreferences) -> PersonalPreferences) -> Unit) {
+    var rate by rememberSaveable(prefs.defaultHourlyRate) { mutableStateOf(prefs.defaultHourlyRate?.toString().orEmpty()) }
+    var label by rememberSaveable { mutableStateOf("") }
+    var value by rememberSaveable { mutableStateOf("") }
+    ToneCard {
+        ToggleRow("Show unofficial earnings estimates for new entries", prefs.estimateEarnings) { enabled ->
+            update { it.copy(estimateEarnings = enabled) }
         }
-        ToneCard {
-            Text(stringResource(R.string.personal_paint_a_roster), style = MaterialTheme.typography.titleMedium)
-            Text(stringResource(R.string.personal_choose_a_shift_then_tap_or_drag_across_dates))
-            Text(stringResource(R.string.personal_import_a_roster), style = MaterialTheme.typography.titleMedium)
-            Text(stringResource(R.string.personal_use_a_csv_file_with_date_shift_as_the_header))
-            Text(stringResource(R.string.personal_protect_your_data), style = MaterialTheme.typography.titleMedium)
-            Text(stringResource(R.string.personal_make_a_personal_backup_before_moving_devices))
-        }
+        ExpressiveChoices(listOf("LKR", "USD", "GBP", "EUR"), prefs.currency, { currency -> update { it.copy(currency = currency) } }, motion = prefs.motion)
+        Field(rate, { rate = it }, "Default hourly rate")
+        val number = rate.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
+        Button(enabled = rate.isBlank() || number != null, onClick = {
+            update { it.copy(defaultHourlyRate = number) }
+        }) { Text("Save default rate") }
+        Text("Historical entries retain their original rate and currency.")
     }
+    ToneCard {
+        Text("Rate categories", style = MaterialTheme.typography.titleMedium)
+        prefs.overtimeRates.forEach { (name, amount) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("$name · $amount", Modifier.weight(1f))
+                TextButton(onClick = { update { it.copy(overtimeRates = it.overtimeRates - name) } }) { Text("Remove") }
+            }
+        }
+        Field(label, { label = it.take(45) }, "Category")
+        Field(value, { value = it }, "Hourly rate")
+        val amount = value.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
+        Button(enabled = label.isNotBlank() && !label.equals("Default", true) && amount != null, onClick = {
+            val name = label.trim()
+            if (amount != null) update { it.copy(overtimeRates = it.overtimeRates + (name to amount)) }
+            label = ""; value = ""
+        }) { Text("Save category") }
+    }
+    ToneCard { ToggleRow("24-hour clock", prefs.clock24Hour) { enabled -> update { it.copy(clock24Hour = enabled) } } }
 }
 
 @Composable

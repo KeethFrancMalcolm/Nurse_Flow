@@ -37,7 +37,10 @@ internal fun RecordEditor(
     var department by rememberSaveable { mutableStateOf(overtime?.department ?: prefs.department) }
     var start by rememberSaveable { mutableStateOf(overtime?.start ?: shift?.start ?: "07:00") }
     var end by rememberSaveable { mutableStateOf(overtime?.end ?: shift?.end ?: "13:00") }
-    var rate by rememberSaveable { mutableStateOf(overtime?.hourlyRate?.toString().orEmpty()) }
+    var ratePlan by rememberSaveable { mutableStateOf("Default") }
+    val estimate = if (overtime != null) overtime.hourlyRate else if (prefs.estimateEarnings)
+        prefs.overtimeRates[ratePlan] ?: prefs.defaultHourlyRate else null
+    val currency = overtime?.currency ?: prefs.currency
     var actual by rememberSaveable { mutableStateOf(duty?.actualMinutes?.toString().orEmpty()) }
     var balance by rememberSaveable { mutableStateOf(category?.balance?.toString().orEmpty()) }
     var code by rememberSaveable { mutableStateOf(shift?.code ?: "") }
@@ -53,7 +56,7 @@ internal fun RecordEditor(
 
     fun buildRecord(): PersonalRecord = when (editor) {
         "overtime" -> Overtime(overtime?.id ?: UUID.randomUUID().toString(), date.trim(), department.trim(),
-            start.trim(), end.trim(), note.trim(), rate.trim().takeUnless(String::isEmpty)?.toDouble())
+            start.trim(), end.trim(), note.trim(), estimate, currency)
         "leave" -> Leave(leave?.id ?: UUID.randomUUID().toString(), date.trim(), lastDate.trim(), chosenCategory,
             planned, note.trim())
         "holiday" -> Holiday(holiday?.date ?: date.trim(), name.trim())
@@ -90,20 +93,20 @@ internal fun RecordEditor(
             Text(title, style = MaterialTheme.typography.headlineSmall)
             when (editor) {
                 "overtime" -> {
-                    Field(date, { date = it }, "Date (YYYY-MM-DD)")
-                    Field(department, { department = it }, "Department")
-                    val known = records.filterIsInstance<Overtime>().map { it.department }.distinct().takeLast(8)
-                    if (known.isNotEmpty()) ChoiceRow(known, department) { department = it }
-                    Field(start, { start = it }, "Start (HH:MM)")
-                    Field(end, { end = it }, "End (HH:MM)")
+                    DateControl("Date", date) { date = it }
+                    DepartmentControl(department, records.filterIsInstance<Overtime>().map { it.department }.asReversed()) { department = it }
+                    TimeControl("Start", start, prefs.clock24Hour, prefs.haptics) { start = it }
+                    TimeControl("End", end, prefs.clock24Hour, prefs.haptics) { end = it }
                     val duration = runCatching { interval(date.trim(), start.trim(), end.trim()).minutes }.getOrNull()
-                    if (duration != null) {
-                        Text("Duration · ${duration.asHours()}")
-                        rate.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }?.let {
-                            Text("Estimated earnings (unofficial) · ${"%.2f".format(it * duration / 60)}")
-                        }
+                    if (overtime == null && prefs.estimateEarnings && prefs.overtimeRates.isNotEmpty()) {
+                        Text("Estimate category")
+                        ExpressiveChoices(listOf("Default") + prefs.overtimeRates.keys, ratePlan, { ratePlan = it }, motion = prefs.motion)
                     }
-                    Field(rate, { rate = it }, "Estimated hourly rate (optional)")
+                    if (duration != null) {
+                        Text(duration.asHours(), style = MaterialTheme.typography.headlineSmall)
+                        if (end < start) Text("Ends the next day")
+                        estimate?.let { Text("Unofficial estimate · $currency ${"%.2f".format(it * duration / 60)}") }
+                    } else Text("Choose different start and end times", color = MaterialTheme.colorScheme.error)
                     Field(note, { note = it }, "Notes (optional)")
                 }
                 "leave" -> {
@@ -173,23 +176,4 @@ internal fun RecordEditor(
         confirmButton = { TextButton(onClick = { confirmingDelete = false; delete(current.key) }) { Text(stringResource(R.string.personal_delete)) } },
         dismissButton = { TextButton(onClick = { confirmingDelete = false }) { Text(stringResource(R.string.personal_cancel)) } },
     )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun ProfileEditor(
-    prefs: PersonalPreferences, close: () -> Unit, onSave: (String, String, String) -> Unit,
-) {
-    var name by rememberSaveable { mutableStateOf(prefs.name) }
-    var designation by rememberSaveable { mutableStateOf(prefs.designation) }
-    var details by rememberSaveable { mutableStateOf(prefs.details) }
-    ModalBottomSheet(onDismissRequest = close) {
-        Column(Modifier.padding(20.dp).imePadding().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(stringResource(R.string.personal_edit_profile), style = MaterialTheme.typography.headlineSmall)
-            Field(name, { name = it }, "Preferred name")
-            Field(designation, { designation = it }, "Designation")
-            Field(details, { details = it }, "Professional details (optional)")
-            Button(onClick = { onSave(name.trim(), designation.trim(), details.trim()) }) { Text(stringResource(R.string.personal_save_profile)) }
-        }
-    }
 }

@@ -233,6 +233,7 @@ else
   adb logcat -c
   tap_text "Profile"
   tap_text "Connected workspace"
+  tap_text "Continue to connected workspace"
   assert_phase cloud_entry cloud
   if [ "$EXPECT_LOGIN" = "true" ]; then
     echo "cloud_screen=configured_login" >> "$SUMMARY_FILE"

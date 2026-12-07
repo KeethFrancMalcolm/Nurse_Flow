@@ -35,9 +35,12 @@ import com.example.data.personal.PersonalDatabase
 import com.example.data.personal.PersonalSettings
 import com.example.data.personal.RoomPersonalRepository
 import com.example.data.personal.monthlyReport
+import com.example.data.personal.readRegionalHolidays
+import com.example.data.personal.sriLankaHolidays
 import com.example.domain.GuestSession
 import com.example.domain.personal.*
 import com.example.ui.theme.NurseFlowTheme
+import com.example.ui.theme.PersonalAppearanceTheme
 import com.example.notifications.PersonalReminderWorker
 import java.time.LocalDate
 import java.time.YearMonth
@@ -53,7 +56,7 @@ private enum class Destination(val title: String, val icon: ImageVector) {
 }
 
 @Composable
-internal fun SelfManagedWorkspace(session: GuestSession, onOpenCloud: () -> Unit) {
+internal fun SelfManagedWorkspace(session: GuestSession, onOpenCloud: () -> Unit, onAppearance: (String, Boolean) -> Unit) {
     var attempt by remember { mutableIntStateOf(0) }
     val owner by produceState<Result<String>?>(null, session, attempt) {
         value = null
@@ -128,12 +131,22 @@ internal fun SelfManagedWorkspace(session: GuestSession, onOpenCloud: () -> Unit
         }
     }
 
-    val dark = when (prefs?.theme) {
-        "Light" -> false
-        "Dark", "AMOLED" -> true
-        else -> isSystemInDarkTheme()
+    var welcomeTheme by rememberSaveable { mutableStateOf<String?>(null) }
+    val appearance = if (prefs?.onboarded != true) welcomeTheme ?: prefs?.theme else prefs.theme
+    SideEffect { if (prefs != null) onAppearance(appearance ?: "System", prefs.dynamic) }
+    var connectedWarning by rememberSaveable { mutableStateOf(false) }
+    val requestCloud = {
+        if (prefs?.connectedNoticeAccepted == true) onOpenCloud() else connectedWarning = true
     }
-    NurseFlowTheme(darkTheme = dark, dynamicColor = prefs?.dynamic == true, amoled = prefs?.theme == "AMOLED") {
+    PersonalAppearanceTheme(appearance, prefs?.dynamic == true) {
+        if (connectedWarning) ConnectedNotice(
+            onStay = { connectedWarning = false },
+            onContinue = {
+                runAction(onSuccess = { connectedWarning = false; onOpenCloud() }) {
+                    settings.update(id) { it.copy(connectedNoticeAccepted = true) }
+                }
+            },
+        )
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(snackbar) },
@@ -151,19 +164,17 @@ internal fun SelfManagedWorkspace(session: GuestSession, onOpenCloud: () -> Unit
                     }
                 }
             } else if (!prefs.onboarded) {
-                Welcome(Modifier.padding(padding), onOpenCloud, busy) { name, designation, theme ->
+                Welcome(Modifier.padding(padding), requestCloud, busy, appearance ?: "System", { welcomeTheme = it }) { name, designation, theme ->
                     runAction {
                         settings.update(id) { it.copy(onboarded = true, name = name, designation = designation, theme = theme) }
                     }
                 }
             } else {
                 WorkspaceContent(
-                    Modifier.padding(padding), id, data, prefs, repository, busy, onOpenCloud,
+                    Modifier.padding(padding), id, data, prefs, repository, busy, requestCloud,
                     updateSettings = { change -> runAction { settings.update(id, change) } },
                     runAction = ::runAction,
-                    saveProfile = { name, designation, details ->
-                        settings.update(id) { it.copy(name = name, designation = designation, details = details) }
-                    },
+                    persistSettings = { change -> settings.update(id, change) },
                     rememberDepartment = { department -> settings.update(id) { it.copy(department = department) } },
                 )
             }
@@ -173,12 +184,11 @@ internal fun SelfManagedWorkspace(session: GuestSession, onOpenCloud: () -> Unit
 
 @Composable
 private fun Welcome(
-    modifier: Modifier, onOpenCloud: () -> Unit, busy: Boolean,
+    modifier: Modifier, onOpenCloud: () -> Unit, busy: Boolean, theme: String, selectTheme: (String) -> Unit,
     start: (String, String, String) -> Unit,
 ) {
     var name by rememberSaveable { mutableStateOf("") }
     var designation by rememberSaveable { mutableStateOf("") }
-    var theme by rememberSaveable { mutableStateOf("System") }
     Page(modifier, "Self-managed") {
         ToneCard(MaterialTheme.colorScheme.primaryContainer) {
             IconTile(Icons.Rounded.CalendarMonth, MaterialTheme.colorScheme.surface, 64)
@@ -188,7 +198,7 @@ private fun Welcome(
         Text(stringResource(R.string.personal_your_profile), style = MaterialTheme.typography.titleLarge)
         Field(name, { name = it }, "Preferred name (optional)")
         Field(designation, { designation = it }, "Designation (optional)")
-        ChoiceRow(listOf("System", "Light", "Dark", "AMOLED"), theme) { theme = it }
+        AppearanceChoices(theme, selectTheme)
         Button(
             onClick = { start(name.trim(), designation.trim(), theme) },
             enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
@@ -208,7 +218,7 @@ private fun WorkspaceContent(
     updateSettings: ((PersonalPreferences) -> PersonalPreferences) -> Unit,
     runAction: PersonalAction,
     rememberDepartment: suspend (String) -> Unit,
-    saveProfile: suspend (String, String, String) -> Unit,
+    persistSettings: suspend ((PersonalPreferences) -> PersonalPreferences) -> Unit,
 ) {
     var destination by rememberSaveable { mutableStateOf(Destination.HOME.name) }
     var panel by rememberSaveable { mutableStateOf("") }
@@ -220,6 +230,12 @@ private fun WorkspaceContent(
     var month by rememberSaveable { mutableStateOf(initialPeriod.toString()) }
     val period = rosterDays(YearMonth.parse(month), prefs.cycleDay)
     val calendar by rememberUpdatedState(period)
+    val context = LocalContext.current.applicationContext
+    val regional by produceState(emptyList(), context) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            readRegionalHolidays(context, sriLankaHolidays)
+        }
+    }
     val stableData = data.filterNot { it is PaintDraft }
     val report = monthlyReport(stableData, period)
     val homeReport = monthlyReport(stableData, rosterDays(initialPeriod, prefs.cycleDay))
@@ -252,29 +268,40 @@ private fun WorkspaceContent(
             when (panel) {
                 "paint" -> PaintPage(
                     period = calendar, onStep = { month = YearMonth.parse(month).plusMonths(it).toString() },
-                    data = data, busy = busy, close = { panel = "" }, feedback = ::feedback,
+                    data = data, regional = regional, motion = prefs.motion, busy = busy, close = { panel = "" }, feedback = ::feedback,
                     update = { transform -> runAction(null, {}, { repository.updateDraft(transform) }) },
                     save = { runAction("Roster saved on this device", { panel = "" }, { repository.commitDraft() }) },
                 )
                 "settings" -> SettingsPage(
                     prefs, stableData, { panel = "" }, updateSettings,
                     onEdit = { kind, record -> edit(kind, record) },
+                    openScanner = { panel = "scan" }, openDocuments = { panel = "documents" },
+                    openWorkspace = onOpenCloud, openHelp = { panel = "help" },
                 )
                 "documents" -> DocumentsPage(
                     owner, stableData, report, { panel = "" }, runAction,
                     merge = repository::merge, openCalendar = { switch(Destination.CALENDAR) },
                 )
-                "help" -> HelpPage { panel = "" }
+                "scan" -> SmartScanPage(stableData, busy, { panel = "" }, { panel = "documents" },
+                    runAction, repository::merge)
+                "help" -> HelpPage(owner, runAction) { panel = "" }
                 else -> saveable.SaveableStateProvider(destination) {
                     when (Destination.valueOf(destination)) {
                         Destination.HOME -> HomePage(
                             prefs, stableData, homeReport, data.any { it is PaintDraft && it.edits.isNotEmpty() },
                             onPaint = { panel = "paint" }, onOvertime = { selectedDate = today.toString(); edit("overtime") },
                             onLeave = { selectedDate = today.toString(); edit("leave") },
-                            onImport = { panel = "documents" },
+                            owner = owner, regional = regional, onProfile = { switch(Destination.PROFILE) },
+                            onDate = { day ->
+                                val localDate = LocalDate.parse(day)
+                                selectedDate = day
+                                month = YearMonth.from(localDate).minusMonths(if (localDate.dayOfMonth < prefs.cycleDay) 1 else 0).toString()
+                                switch(Destination.CALENDAR)
+                            },
+                            onImport = { feedback(); panel = "scan" },
                         )
                         Destination.CALENDAR -> CalendarPage(
-                            period, stableData, selectedDate,
+                            period, stableData, selectedDate, regional,
                             onDate = { selectedDate = it; feedback() },
                             onStep = {
                                 val next = YearMonth.parse(month).plusMonths(it)
@@ -293,7 +320,9 @@ private fun WorkspaceContent(
                             },
                         )
                         Destination.PROFILE -> ProfilePage(
-                            prefs, onEdit = { edit("profile") }, onSettings = { panel = "settings" },
+                            prefs, owner, runAction,
+                            setPhotoVersion = { version -> persistSettings { it.copy(photoVersion = version) } },
+                            onEdit = { edit("profile") }, onSettings = { panel = "settings" },
                             onDocuments = { panel = "documents" }, onHelp = { panel = "help" },
                             onCloud = { feedback(); onOpenCloud() },
                         )
@@ -311,8 +340,11 @@ private fun WorkspaceContent(
             else -> null
         }
         if (editor == "profile") {
-            ProfileEditor(prefs, { editor = "" }) { name, designation, details ->
-                runAction("Profile saved", { editor = "" }, { saveProfile(name, designation, details) })
+            ProfessionalEditor(prefs, { editor = "" }) { update ->
+                runAction("Profile saved", { editor = "" }, {
+                    persistSettings { it.copy(name = update.name, designation = update.designation,
+                        details = update.details, professional = update.professional) }
+                })
             }
         } else {
             RecordEditor(
@@ -354,7 +386,7 @@ private fun NavigationPill(current: String, motion: Boolean, onSelect: (Destinat
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Icon(item.icon, contentDescription = null, modifier = Modifier.size(20.dp))
-                        Text(item.title, style = MaterialTheme.typography.labelSmall, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                        Text(item.title, style = MaterialTheme.typography.bodySmall, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
                     }
                 }
             }
@@ -385,14 +417,22 @@ internal fun ToneCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Surface(modifier.fillMaxWidth(), color = color, shape = RoundedCornerShape(28.dp, 28.dp, 22.dp, 28.dp)) {
+    val palette = MaterialTheme.colorScheme
+    val foreground = when (color) {
+        palette.primaryContainer -> palette.onPrimaryContainer
+        palette.secondaryContainer -> palette.onSecondaryContainer
+        palette.tertiaryContainer -> palette.onTertiaryContainer
+        palette.errorContainer -> palette.onErrorContainer
+        else -> palette.onSurface
+    }
+    Surface(modifier.fillMaxWidth(), color = color, contentColor = foreground, shape = RoundedCornerShape(28.dp, 28.dp, 22.dp, 28.dp)) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
 }
 
 @Composable
 internal fun IconTile(icon: ImageVector, color: androidx.compose.ui.graphics.Color, size: Int = 44) {
-    Surface(color = color, shape = RoundedCornerShape(18.dp, 23.dp, 15.dp, 22.dp)) {
+    Surface(color = color, shape = scallop(0.65f)) {
         Box(Modifier.size(size.dp), contentAlignment = Alignment.Center) { Icon(icon, contentDescription = null) }
     }
 }

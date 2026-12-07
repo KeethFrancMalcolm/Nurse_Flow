@@ -10,7 +10,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -39,6 +38,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -63,6 +63,11 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.RosterAiScannerService
 import com.example.data.NurseFlowRepository
+import com.example.data.ConnectedAccess
+import com.example.data.observeConnectedAccess
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.Button
 import com.example.data.local.InstallationGuestSession
 import com.example.firebase.FirebaseBootstrapState
 import com.example.firebase.initializeFirebaseSafely
@@ -83,7 +88,11 @@ import com.example.ui.screens.OvertimeAndLeaveScreen
 import com.example.ui.screens.ProfileAndAdminScreen
 import com.example.ui.screens.RosterScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.theme.NurseFlowTheme
+import com.example.ui.theme.PersonalAppearanceTheme
+import com.example.data.personal.PersonalSettings
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import com.example.ui.personal.SelfManagedWorkspace
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -105,13 +114,26 @@ class MainActivity : ComponentActivity() {
 
         val guestSession = InstallationGuestSession(applicationContext.noBackupFilesDir)
         setContent {
+            var theme by rememberSaveable { mutableStateOf("System") }
+            var dynamic by rememberSaveable { mutableStateOf(false) }
+            val scope = rememberCoroutineScope()
+            val updateTheme: (Boolean?) -> Unit = { dark ->
+                theme = when (dark) { true -> "Dark"; false -> "Light"; null -> "System" }
+                val choice = theme
+                scope.launch {
+                    PersonalSettings.instance(applicationContext).update(guestSession.ownerId()) { it.copy(theme = choice) }
+                }
+            }
             var cloudBootstrap by remember { mutableStateOf<FirebaseBootstrapState?>(null) }
             val openCloud = { cloudBootstrap = initializeFirebaseSafely(this, intent) }
             when (val current = cloudBootstrap) {
-                null -> SelfManagedWorkspace(guestSession, onOpenCloud = openCloud)
+                null -> SelfManagedWorkspace(guestSession, onOpenCloud = openCloud) { appearance, wallpaper ->
+                    theme = appearance
+                    dynamic = wallpaper
+                }
                 else -> {
                     BackHandler { cloudBootstrap = null }
-                    CloudRoot(current, onRetry = openCloud)
+                    PersonalAppearanceTheme(theme, dynamic) { CloudRoot(current, openCloud, theme, updateTheme) { cloudBootstrap = null } }
                 }
             }
         }
@@ -119,16 +141,17 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun CloudRoot(bootstrapState: FirebaseBootstrapState, onRetry: () -> Unit) {
+private fun CloudRoot(bootstrapState: FirebaseBootstrapState, onRetry: () -> Unit,
+    theme: String, updateTheme: (Boolean?) -> Unit, onLeave: () -> Unit,
+) {
     when (bootstrapState) {
-        is FirebaseBootstrapState.ConfigurationMissing -> NurseFlowTheme {
+        is FirebaseBootstrapState.ConfigurationMissing ->
             FirebaseConfigDiagnosticScreen(state = bootstrapState, onRetry = onRetry)
-        }
-        is FirebaseBootstrapState.Ready -> CloudContent()
+        is FirebaseBootstrapState.Ready -> CloudContent(theme, updateTheme, onLeave)
     }
 }
 
-private class CloudSession(user: FirebaseUser) : ViewModelStoreOwner {
+private class CloudSession(val user: FirebaseUser) : ViewModelStoreOwner {
     val uid = user.uid
     val displayName = user.displayName
     val email = user.email
@@ -136,7 +159,7 @@ private class CloudSession(user: FirebaseUser) : ViewModelStoreOwner {
 }
 
 @Composable
-private fun CloudContent() {
+private fun CloudContent(theme: String, updateTheme: (Boolean?) -> Unit, onLeave: () -> Unit) {
     val auth = remember { Firebase.auth }
     var session by remember(auth) {
         mutableStateOf(auth.currentUser?.let(::CloudSession))
@@ -159,18 +182,43 @@ private fun CloudContent() {
 
     val currentSession = session
     if (currentSession == null) {
-        NurseFlowTheme {
-            AuthScreen(onAuthSuccess = {})
-        }
+        AuthScreen(onAuthSuccess = {})
     } else {
         key(currentSession) {
-            NurseFlowAppRoot(currentSession)
+            ConnectedGate(currentSession, theme, updateTheme, onLeave)
         }
     }
 }
 
 @Composable
-private fun NurseFlowAppRoot(session: CloudSession) {
+private fun ConnectedGate(session: CloudSession, theme: String, updateTheme: (Boolean?) -> Unit, onLeave: () -> Unit) {
+    val context = LocalContext.current
+    var attempt by remember { mutableStateOf(0) }
+    val permission = remember(session, attempt, context) { NurseFlowRepository(context).observeConnectedAccess(session.user) }
+    val status by permission.collectAsStateWithLifecycle(ConnectedAccess.CHECKING)
+    if (status == ConnectedAccess.APPROVED) {
+        NurseFlowAppRoot(session, theme, updateTheme)
+    } else {
+        LaunchedEffect(status) { session.viewModelStore.clear() }
+        Column(
+            Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
+        ) {
+            Text("Connected workspace", style = androidx.compose.material3.MaterialTheme.typography.headlineMedium)
+            when (status) {
+                ConnectedAccess.CHECKING -> CircularProgressIndicator()
+                ConnectedAccess.NEEDS_APPROVAL -> Text("Ask your team administrator to authorize this account, then check again.")
+                ConnectedAccess.UNAVAILABLE -> Text("Team access could not be verified. Check your connection or ask your team administrator.")
+                ConnectedAccess.APPROVED -> Unit
+            }
+            if (status != ConnectedAccess.CHECKING) Button(onClick = { attempt++ }) { Text("Check again") }
+            androidx.compose.material3.TextButton(onClick = onLeave) { Text("Return to Self-managed") }
+        }
+    }
+}
+
+@Composable
+private fun NurseFlowAppRoot(session: CloudSession, theme: String, updateTheme: (Boolean?) -> Unit) {
     val currentUserId = session.uid
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -185,11 +233,9 @@ private fun NurseFlowAppRoot(session: CloudSession) {
         }
     )
 
-    val darkOverride by viewModel.darkThemeOverride.collectAsStateWithLifecycle()
-    val systemDark = isSystemInDarkTheme()
-    val isDark = darkOverride ?: systemDark
+    val darkOverride = when (theme) { "Dark", "AMOLED" -> true; "Light" -> false; else -> null }
 
-    NurseFlowTheme(darkTheme = isDark) {
+    CompositionLocalProvider {
         val profileState by viewModel.profileState.collectAsStateWithLifecycle()
         val effectiveRole by viewModel.effectiveRole.collectAsStateWithLifecycle()
         val previewRoleOverride by viewModel.previewRoleOverride.collectAsStateWithLifecycle()
@@ -344,7 +390,7 @@ private fun NurseFlowAppRoot(session: CloudSession) {
                         backupManifests = backupManifests,
                         supportConfig = supportConfig,
                         onBack = { showSettingsScreen = false },
-                        onSetDarkTheme = viewModel::setDarkTheme,
+                        onSetDarkTheme = updateTheme,
                         onUpdateProfileSettings = viewModel::updateProfileSettings,
                         onSavePersonalShiftCode = viewModel::savePersonalShiftCode,
                         onDeletePersonalShiftCode = viewModel::deletePersonalShiftCode,
@@ -588,7 +634,7 @@ private fun NurseFlowAppRoot(session: CloudSession) {
                                                 auditLogs = auditLogs,
                                                 personalStats = personalStats,
                                                 onSetPreviewRole = viewModel::setPreviewRole,
-                                                onSetDarkTheme = viewModel::setDarkTheme,
+                                                onSetDarkTheme = updateTheme,
                                                 onLoadSampleHospitalData = viewModel::loadSampleHospitalData,
                                                 onUpdateProfileSettings = viewModel::updateProfileSettings,
                                                 onSavePersonalShiftCode = { c, l, cat, s, e, h ->
