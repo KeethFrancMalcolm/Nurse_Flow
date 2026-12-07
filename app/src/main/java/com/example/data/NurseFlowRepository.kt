@@ -44,7 +44,6 @@ import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -151,17 +150,10 @@ class NurseFlowRepository(
                     .snapshots()
                     .map { it.toObjects(MonthlyRoster::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
             } else {
-                val publishedFlow = db.collection("rosters")
-                    .whereEqualTo("status", RosterStatus.PUBLISHED.name)
-                    .snapshots()
-                    .map { it.toObjects(MonthlyRoster::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
-                val ownFlow = db.collection("rosters")
+                db.collection("rosters")
                     .whereEqualTo("uploadedByUid", uid)
                     .snapshots()
                     .map { it.toObjects(MonthlyRoster::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
-                combine(publishedFlow, ownFlow) { pub, own ->
-                    (pub + own).distinctBy { it.id }
-                }
             }
         }
 
@@ -172,17 +164,10 @@ class NurseFlowRepository(
                     .snapshots()
                     .map { it.toObjects(DutyEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
             } else {
-                val publishedFlow = db.collection("duty_entries")
-                    .whereEqualTo("published", true)
-                    .snapshots()
-                    .map { it.toObjects(DutyEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
-                val ownFlow = db.collection("duty_entries")
+                db.collection("duty_entries")
                     .whereEqualTo("nurseId", uid)
                     .snapshots()
                     .map { it.toObjects(DutyEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
-                combine(publishedFlow, ownFlow) { pub, own ->
-                    (pub + own).distinctBy { it.id }
-                }
             }
         }
 
@@ -1044,46 +1029,48 @@ class NurseFlowRepository(
     ): Result<Unit> {
         return try {
             val uid = requireUserId()
-            val batch = db.batch()
+            val requestRef = db.collection("shift_exchanges").document(exchange.id)
             val newStatus = if (approve) ExchangeStatus.APPROVED.name else ExchangeStatus.REJECTED.name
-            batch.update(
-                db.collection("shift_exchanges").document(exchange.id),
-                mapOf(
+            db.runTransaction { transaction ->
+                val request = transaction.get(requestRef).toObject(ShiftExchangeRequest::class.java)
+                    ?: error("This request is no longer available.")
+                check(request.status == ExchangeStatus.PENDING_ADMIN.name) { "This request is no longer awaiting approval." }
+                if (approve) {
+                    check(request.targetNurseId.isBlank()) { "Peer exchanges need both official assignments before approval." }
+                    check(request.originalDutyId.isNotBlank()) { "The official assignment is missing." }
+                    val dutyRef = db.collection("duty_entries").document(request.originalDutyId)
+                    val assignment = transaction.get(dutyRef).toObject(DutyEntry::class.java)
+                        ?: error("The official assignment no longer exists.")
+                    check(assignment.nurseId == request.requesterId && assignment.published &&
+                        !assignment.isPersonalEdit && !assignment.rosterId.startsWith("personal_") &&
+                        !assignment.deleted && assignment.date == request.originalDate &&
+                        assignment.shiftType == request.originalShiftType) {
+                        "The official assignment changed after this request was submitted."
+                    }
+                    val proposed = ShiftType.valueOf(request.proposedShiftType)
+                    val summary = "Approved ${request.originalDate} ${request.originalShiftLabel} -> ${request.proposedDate} ${request.proposedShiftLabel}"
+                    transaction.update(dutyRef, mapOf(
+                        "date" to request.proposedDate,
+                        "monthKey" to request.proposedDate.take(7),
+                        "shiftCode" to proposed.shortCode,
+                        "shiftType" to proposed.name,
+                        "combinedShiftCodes" to emptyList<String>(),
+                        "startTime" to proposed.defaultStart,
+                        "endTime" to proposed.defaultEnd,
+                        "durationHours" to proposed.defaultHours,
+                        "confirmationStatus" to ConfirmationStatus.CHANGED.name,
+                        "changeHistoryCount" to (assignment.changeHistoryCount + 1).coerceAtMost(500),
+                        "lastChangedSummary" to summary.take(280),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ))
+                }
+                transaction.update(requestRef, mapOf(
                     "status" to newStatus,
                     "adminNote" to note.trim().take(280),
                     "adminUid" to uid,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-
-            if (approve && exchange.originalDutyId.isNotBlank()) {
-                val dutyRef = db.collection("duty_entries").document(exchange.originalDutyId)
-                val dutySnap = dutyRef.get().await()
-                if (dutySnap.exists()) {
-                    val proposedType = exchange.proposedShiftEnum
-                    val currCount = dutySnap.getLong("changeHistoryCount") ?: 0L
-                    val summary = "Approved ${exchange.originalDate} ${exchange.originalShiftLabel} -> ${exchange.proposedDate} ${exchange.proposedShiftLabel}"
-                    // CRITICAL: Never overwrite originalShiftCode / originalShiftType / originalRosterRef!
-                    batch.update(
-                        dutyRef,
-                        mapOf(
-                            "date" to exchange.proposedDate,
-                            "monthKey" to exchange.proposedDate.take(7),
-                            "shiftCode" to proposedType.shortCode,
-                            "shiftType" to ShiftType.CHANGED_DUTY.name,
-                            "startTime" to proposedType.defaultStart,
-                            "endTime" to proposedType.defaultEnd,
-                            "durationHours" to proposedType.defaultHours,
-                            "confirmationStatus" to ConfirmationStatus.CHANGED.name,
-                            "changeHistoryCount" to (currCount + 1L),
-                            "lastChangedSummary" to summary.take(280),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-            }
-
-            batch.commit().await()
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ))
+            }.await()
             createNotification(
                 recipientUid = exchange.requesterId,
                 title = if (approve) "Shift Exchange Approved" else "Shift Exchange Rejected",

@@ -6,7 +6,6 @@ import com.example.model.ActualDutyStatus
 import com.example.model.ConfirmationStatus
 import com.example.model.Department
 import com.example.model.DutyEntry
-import com.example.model.ExchangeStatus
 import com.example.model.OperatingMode
 import com.example.model.QuickDutyOperation
 import com.example.model.ShiftType
@@ -137,20 +136,24 @@ suspend fun NurseFlowRepository.applyQuickDutyChange(
     reason: String,
     supervisorUid: String,
     actor: UserProfile
-): Result<UndoableDutyAction> {
+): Result<UndoableDutyAction?> {
     return try {
         val uid = requireUserId()
         val requiresApproval = actor.operatingModeEnum == OperatingMode.CONNECTED_HOSPITAL &&
-            !duty.isPersonalEdit &&
+            duty.published && !duty.isPersonalEdit && !duty.rosterId.startsWith("personal_") &&
             duty.nurseId == uid &&
-            (newDate != duty.date || newShiftCode != duty.shiftCode || newShiftType != duty.shiftTypeEnum)
+            (newDate != duty.date || newShiftCode != duty.shiftCode || newShiftType != duty.shiftTypeEnum ||
+                newStartTime != duty.startTime || newEndTime != duty.endTime)
 
-        val actualStatus = when {
-            isCompletedActual -> ActualDutyStatus.COMPLETED
-            requiresApproval -> ActualDutyStatus.PENDING_APPROVAL
-            else -> ActualDutyStatus.PLANNED
+        if (requiresApproval) {
+            return submitShiftExchange(
+                duty, null, newDate.trim(), newShiftType,
+                reason.trim().ifBlank { "Quick calendar duty change" }.padEnd(3, '.'),
+                supervisorUid, actor,
+            ).map { null }
         }
-        val confirmStatus = if (requiresApproval) ConfirmationStatus.PENDING_CHANGE else ConfirmationStatus.CHANGED
+        val actualStatus = if (isCompletedActual) ActualDutyStatus.COMPLETED else ActualDutyStatus.PLANNED
+        val confirmStatus = ConfirmationStatus.CHANGED
         val summary = buildString {
             append("${duty.date} ${duty.shiftCode} -> $newDate $newShiftCode (${actualStatus.label})")
             if (reason.isNotBlank()) append(" | ${reason.trim()}")
@@ -180,44 +183,6 @@ suspend fun NurseFlowRepository.applyQuickDutyChange(
             updates["notes"] = combinedNote.take(480)
         }
         db.collection("duty_entries").document(duty.id).update(updates).await()
-
-        if (requiresApproval) {
-            val exchangeId = "ex_${UUID.randomUUID().toString().take(12)}"
-            val participants = listOfNotNull(uid, supervisorUid.takeIf { it.isNotBlank() }).distinct()
-            val trimmedReason = reason.trim()
-            val safeReason = when {
-                trimmedReason.length >= 3 -> trimmedReason.take(480)
-                trimmedReason.isNotEmpty() -> "Quick duty change: $trimmedReason".take(480)
-                else -> "Quick calendar duty change"
-            }
-            db.collection("shift_exchanges").document(exchangeId).set(
-                mapOf(
-                    "requesterId" to uid,
-                    "requesterName" to actor.displayName.ifBlank { duty.nurseName }.ifBlank { "Nurse" }.take(95),
-                    "targetNurseId" to "",
-                    "targetNurseName" to "",
-                    "departmentId" to duty.departmentId.ifBlank { "std_other" }.take(128),
-                    "departmentName" to duty.departmentName.ifBlank { "Unit" }.take(100),
-                    "originalDutyId" to duty.id,
-                    "originalDate" to duty.date,
-                    "originalShiftType" to duty.shiftType,
-                    "originalShiftLabel" to "${duty.shiftTypeEnum.displayLabel} (${duty.startTime}-${duty.endTime})".take(60),
-                    "proposedDate" to safeNewDate,
-                    "proposedShiftType" to newShiftType.name,
-                    "proposedShiftLabel" to "${newShiftType.displayLabel} ($safeNewStart-$safeNewEnd)".take(60),
-                    "reason" to safeReason,
-                    "status" to ExchangeStatus.PENDING_SUPERVISOR.name,
-                    "peerDecisionNote" to "",
-                    "supervisorNote" to "",
-                    "supervisorUid" to "",
-                    "adminNote" to "",
-                    "adminUid" to "",
-                    "participantUids" to participants,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-        }
 
         logAudit(
             actor = actor,

@@ -1185,21 +1185,20 @@ class NurseFlowViewModel(
                 supervisorUid = supUid,
                 actor = actor
             ).onSuccess { undoAction ->
-                val updatedPreview = duty.copy(
-                    date = newDate,
-                    monthKey = newDate.take(7),
-                    shiftCode = newShiftCode,
-                    shiftType = newShiftType.name,
-                    startTime = newStartTime,
-                    endTime = newEndTime,
-                    durationHours = newDurationHours
-                )
-                pushUndo(undoAction.copy(newDutyState = updatedPreview))
-                val pending = actor.operatingModeEnum == OperatingMode.CONNECTED_HOSPITAL && !duty.isPersonalEdit
-                _snackbarMessage.value = if (pending) {
-                    "Actual duty updated & approval request sent (original roster preserved)."
+                if (undoAction != null) {
+                    val updatedPreview = duty.copy(
+                        date = newDate,
+                        monthKey = newDate.take(7),
+                        shiftCode = newShiftCode,
+                        shiftType = newShiftType.name,
+                        startTime = newStartTime,
+                        endTime = newEndTime,
+                        durationHours = newDurationHours,
+                    )
+                    pushUndo(undoAction.copy(newDutyState = updatedPreview))
+                    _snackbarMessage.value = "Updated $newDate to ${newShiftType.displayLabel} (original preserved)."
                 } else {
-                    "Updated $newDate to ${newShiftType.displayLabel} (original preserved)."
+                    _snackbarMessage.value = "Change requested. The official assignment stays as scheduled until approval."
                 }
             }.onFailure {
                 _snackbarMessage.value = it.localizedMessage ?: "Failed to update duty."

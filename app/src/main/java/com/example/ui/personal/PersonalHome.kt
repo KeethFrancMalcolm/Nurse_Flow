@@ -14,6 +14,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.data.personal.PersonalReport
 import com.example.data.personal.RegionalHoliday
 import com.example.domain.personal.*
@@ -30,7 +33,15 @@ internal fun HomePage(
 ) {
     val feedback = LocalHapticFeedback.current
     var now by remember { mutableStateOf(LocalDateTime.now()) }
-    LaunchedEffect(Unit) { while (true) { delay(30_000); now = LocalDateTime.now() } }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                now = LocalDateTime.now()
+                delay(30_000)
+            }
+        }
+    }
     val today = now.toLocalDate()
     val date = today.toString()
     val duties = data.filterIsInstance<Duty>()

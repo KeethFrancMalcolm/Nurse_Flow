@@ -5,6 +5,7 @@ const {
 } = require("@firebase/rules-unit-testing");
 const { test, before, after, beforeEach } = require("node:test");
 const fs = require("node:fs");
+const { serverTimestamp } = require("firebase/firestore");
 const assert = require("node:assert/strict");
 
 let testEnv;
@@ -210,9 +211,45 @@ test("Admin can create departments, rosters, and duty entries; nurses cannot ove
     nurseADb.collection("duty_entries").where("nurseId", "==", NURSE_A_UID).get()
   );
   await assertFails(nurseADb.collection("duty_entries").get());
+
+  // A final duty-change decision and the assignment update must commit together.
+  const request = adminDb.collection("shift_exchanges").doc("change_1");
+  const duty = adminDb.collection("duty_entries").doc("duty_1");
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("shift_exchanges").doc("change_1").set({
+      requesterId: NURSE_A_UID, requesterName: "Nurse A",
+      targetNurseId: "", targetNurseName: "",
+      departmentId: "dept_icu", departmentName: "ICU",
+      originalDutyId: "duty_1", originalDate: "2026-11-24",
+      originalShiftType: "MORNING", originalShiftLabel: "Morning",
+      proposedDate: "2026-11-25", proposedShiftType: "EVENING", proposedShiftLabel: "Evening",
+      reason: "Schedule request", status: "PENDING_ADMIN", peerDecisionNote: "",
+      supervisorNote: "Reviewed", supervisorUid: SUPERVISOR_UID,
+      adminNote: "", adminUid: "", participantUids: [NURSE_A_UID, SUPERVISOR_UID],
+      createdAt: now, updatedAt: now,
+    });
+  });
+  const approval = {
+    status: "APPROVED", adminNote: "Reviewed", adminUid: ADMIN_UID, updatedAt: serverTimestamp(),
+  };
+  await assertFails(request.update(approval));
+  assert.equal((await request.get()).data().status, "PENDING_ADMIN");
+  const commitApproval = () => {
+    const batch = adminDb.batch();
+    batch.update(duty, {
+      date: "2026-11-25", shiftCode: "E", shiftType: "EVENING",
+      startTime: "13:00", endTime: "19:00", durationHours: 6, updatedAt: serverTimestamp(),
+    });
+    batch.update(request, approval);
+    return batch.commit();
+  };
+  const outcomes = await Promise.allSettled([commitApproval(), commitApproval()]);
+  assert.equal(outcomes.filter(x => x.status === "fulfilled").length, 1);
+  assert.equal((await request.get()).data().status, "APPROVED");
+  assert.equal((await duty.get()).data().shiftType, "EVENING");
 });
 
-test("Multi-stage Shift Exchange workflow enforces peer -> supervisor -> admin transitions", async () => {
+test("Peer exchanges require peer and supervisor review and cannot finalize a partial swap", async () => {
   const adminDb = adminContext().firestore();
   const nurseADb = testEnv.authenticatedContext(NURSE_A_UID).firestore();
   const nurseBDb = testEnv.authenticatedContext(NURSE_B_UID).firestore();
@@ -289,8 +326,8 @@ test("Multi-stage Shift Exchange workflow enforces peer -> supervisor -> admin t
     })
   );
 
-  // Admin approves -> APPROVED (terminal state)
-  await assertSucceeds(
+  // The legacy peer request lacks a second official assignment.
+  await assertFails(
     adminDb.collection("shift_exchanges").doc("ex_1").update({
       status: "APPROVED",
       adminNote: "Approved and roster updated.",
@@ -299,13 +336,16 @@ test("Multi-stage Shift Exchange workflow enforces peer -> supervisor -> admin t
     })
   );
 
-  // Terminal state lock prevents non-admin mutation after approval
-  await assertFails(
-    nurseADb.collection("shift_exchanges").doc("ex_1").update({
-      status: "CANCELLED",
-      updatedAt: new Date(Date.now() - 100),
-    })
-  );
+  await assertSucceeds(adminDb.collection("shift_exchanges").doc("ex_1").update({
+    status: "REJECTED",
+    adminNote: "Second official assignment is missing.",
+    adminUid: ADMIN_UID,
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(nurseADb.collection("shift_exchanges").doc("ex_1").update({
+    status: "CANCELLED",
+    updatedAt: serverTimestamp(),
+  }));
 });
 
 test("Audit logs are strictly append-only and immutable", async () => {
@@ -1101,6 +1141,15 @@ test("Task 01: Legacy v1 records remain editable by owner and official hospital 
     });
   });
 
+  const unrelated = testEnv.authenticatedContext(NURSE_B_UID).firestore();
+  await assertFails(unrelated.collection("duty_entries").doc("legacy_v1_personal").get());
+  await assertFails(unrelated.collection("duty_entries").doc("official_hospital_duty").get());
+  await assertFails(unrelated.collection("duty_entries").where("published", "==", true).get());
+  await assertFails(nurseADb.collection("duty_entries").doc("official_hospital_duty").update({
+    date: "2026-12-06",
+    updatedAt: serverTimestamp(),
+  }));
+
   // Owner can read & Paint-Mode update legacy v1 record (adding v2 fields)
   await assertSucceeds(nurseADb.collection("duty_entries").doc("legacy_v1_personal").get());
   await assertSucceeds(
@@ -1373,7 +1422,7 @@ test("Security Audit: Cross-organization / non-participant access denial across 
   );
 });
 
-test("Security Audit: Valid QuickDutyRepositoryExt calendar writes, logAudit parity, and legacy soft-delete succeed", async () => {
+test("Security Audit: Valid QuickDutyRepositoryExt calendar writes, logAudit parity, and official deletion is denied", async () => {
   const nurseADb = testEnv.authenticatedContext(NURSE_A_UID, {
     email: "nursea@personal.org",
     email_verified: true,
@@ -1467,7 +1516,7 @@ test("Security Audit: Valid QuickDutyRepositoryExt calendar writes, logAudit par
   // 4. Hard-delete of own isPersonalEdit duty succeeds
   await assertSucceeds(nurseADb.collection("duty_entries").doc("duty_quick_1").delete());
 
-  // 5. Official hospital roster duty: soft-delete works for personal calendar hide, hard-delete & original* mutation fail
+  // 5. Official hospital roster duty: deleting or hiding a shared assignment requires authority.
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     await ctx.firestore().collection("duty_entries").doc("official_dec_15").set({
       rosterId: "roster_hosp_2026-12",
@@ -1508,7 +1557,7 @@ test("Security Audit: Valid QuickDutyRepositoryExt calendar writes, logAudit par
       updatedAt: new Date(Date.now() - 400),
     })
   );
-  await assertSucceeds(
+  await assertFails(
     nurseADb.collection("duty_entries").doc("official_dec_15").update({
       deleted: true,
       lastChangedSummary: "Removed planned duty 2026-12-15 (M)",
@@ -1755,7 +1804,7 @@ test("Security Audit: Cross-organization / non-participant access denial across 
   );
 });
 
-test("Security Audit: Valid QuickDutyRepositoryExt calendar writes, logAudit parity, and legacy soft-delete succeed", async () => {
+test("Security Audit: Valid QuickDutyRepositoryExt calendar writes, logAudit parity, and official deletion is denied", async () => {
   const nurseADb = testEnv.authenticatedContext(NURSE_A_UID, {
     email: "nursea@personal.org",
     email_verified: true,
@@ -1849,7 +1898,7 @@ test("Security Audit: Valid QuickDutyRepositoryExt calendar writes, logAudit par
   // 4. Hard-delete of own isPersonalEdit duty succeeds
   await assertSucceeds(nurseADb.collection("duty_entries").doc("duty_quick_1").delete());
 
-  // 5. Official hospital roster duty: soft-delete works for personal calendar hide, hard-delete & original* mutation fail
+  // 5. Official hospital roster duty: deleting or hiding a shared assignment requires authority.
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     await ctx.firestore().collection("duty_entries").doc("official_dec_15").set({
       rosterId: "roster_hosp_2026-12",
@@ -1890,7 +1939,7 @@ test("Security Audit: Valid QuickDutyRepositoryExt calendar writes, logAudit par
       updatedAt: new Date(Date.now() - 400),
     })
   );
-  await assertSucceeds(
+  await assertFails(
     nurseADb.collection("duty_entries").doc("official_dec_15").update({
       deleted: true,
       lastChangedSummary: "Removed planned duty 2026-12-15 (M)",

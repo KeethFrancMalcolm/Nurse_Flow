@@ -166,7 +166,7 @@ internal fun RosterCell(
     Surface(
         modifier = modifier, shape = RoundedCornerShape(11.dp),
         color = colors.surfaceContainerLow,
-        contentColor = if (segments.isEmpty()) colors.onSurface else if (dark) Color.White else Color(0xFF17191A),
+        contentColor = if (segments.isEmpty()) colors.onSurface else dutyForeground(dark),
         border = if (selected || today) BorderStroke(if (selected) 2.dp else 1.dp, colors.primary) else null,
     ) {
         Box(Modifier.fillMaxSize().clickable(onClick = onClick).semantics { contentDescription = details }) {
@@ -193,6 +193,9 @@ private fun CalendarGrid(
 ) {
     val cells = List(period.first().dayOfWeek.value - 1) { null } + period
     val weeks = cells.chunked(7)
+    val dutiesByDate = remember(duties) { duties.groupBy { it.date } }
+    val holidaysByDate = remember(holidays) { holidays.groupBy({ it.date }, { it.name }) }
+    val regionalByDate = remember(regional) { regional.groupBy({ it.date }, { it.name }) }
     val cellHeight = 54.dp
     val pxHeight = with(LocalDensity.current) { cellHeight.toPx() }
     val updatedStroke by rememberUpdatedState(onStroke)
@@ -236,10 +239,9 @@ private fun CalendarGrid(
                         val day = week.getOrNull(index)
                         if (day == null) Spacer(Modifier.weight(1f).height(cellHeight)) else {
                             val date = day.toString()
-                            val duty = duties.filter { it.date == date }
+                            val duty = dutiesByDate[date].orEmpty()
                             val leave = leaves.firstOrNull { it.includes(date) }
-                            val names = holidays.filter { it.date == date }.map { it.name } +
-                                regional.filter { it.date == day }.map { it.name }
+                            val names = holidaysByDate[date].orEmpty() + regionalByDate[day].orEmpty()
                             RosterCell(day, duty, leave, names, date in selected || date in brushPreview,
                                 Modifier.weight(1f).height(cellHeight).padding(2.dp)) { onTap(date) }
                         }

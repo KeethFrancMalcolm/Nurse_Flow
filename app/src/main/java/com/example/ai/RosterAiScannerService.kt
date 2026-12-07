@@ -8,7 +8,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
-import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.util.Log
 import android.util.Xml
@@ -30,6 +29,8 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -38,6 +39,7 @@ import org.xmlpull.v1.XmlPullParser
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.io.IOException
 import java.util.UUID
 import java.util.zip.ZipInputStream
 import kotlin.math.max
@@ -50,6 +52,8 @@ data class LoadedRosterDocument(
     val tabularGridText: String?,
     val sheetNames: List<String> = emptyList()
 )
+
+internal class RosterDocumentException(message: String) : IOException(message)
 
 interface RosterExtractionGateway {
     val gatewayName: String
@@ -152,14 +156,15 @@ class RosterAiScannerService(
         onStageChange: (ScannerStage) -> Unit = {}
     ): LoadedRosterDocument = withContext(Dispatchers.IO) {
         onStageChange(ScannerStage.PREPARING_DOCUMENT)
-        val fileName = queryDisplayName(contentResolver, uri) ?: "roster_document"
+        val fileName = queryDisplayName(contentResolver, uri) ?: uri.lastPathSegment ?: "roster_document"
         val mimeType = contentResolver.getType(uri) ?: inferMimeFromName(fileName)
 
         when {
             fileName.endsWith(".xls", ignoreCase = true) && !fileName.endsWith(".xlsx", ignoreCase = true) -> {
                 throw IllegalStateException("Legacy binary .xls files are not supported. Please save as .xlsx, .csv, PDF, or take a clear photo of the sheet.")
             }
-            mimeType.startsWith("image/") -> {
+            mimeType.startsWith("image/") ||
+                fileName.substringAfterLast('.').lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic", "heif") -> {
                 val bmp = decodeScaledBitmap(contentResolver, uri, maxDim = 2048)
                     ?: throw IllegalStateException("Could not decode the selected image.")
                 LoadedRosterDocument(fileName, mimeType, listOf(bmp), null)
@@ -297,14 +302,14 @@ class RosterAiScannerService(
             )
         } catch (e: TimeoutCancellationException) {
             onStageChange(ScannerStage.FAILED)
-            Log.e(TAG, "AI roster extraction timed out", e)
+            Log.w(TAG, "AI roster extraction timed out")
             throw IllegalStateException("AI roster scan timed out. Try cropping to fewer rows or uploading a clearer image.")
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             onStageChange(ScannerStage.FAILED)
-            Log.e(TAG, "AI roster extraction failed", e)
-            throw IllegalStateException(e.localizedMessage ?: "Failed to interpret roster document with Gemini.")
+            Log.w(TAG, "AI roster extraction failed")
+            throw IllegalStateException("Cloud roster recognition is unavailable. Review the document manually or use SmartScan on-device.")
         }
     }
 
@@ -468,8 +473,9 @@ class RosterAiScannerService(
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
         val maxSide = max(boundsOpts.outWidth, boundsOpts.outHeight)
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
         var sampleSize = 1
-        while (maxSide / sampleSize > maxDim * 2) sampleSize *= 2
+        while ((maxSide.toLong() + sampleSize - 1) / sampleSize > maxDim) sampleSize *= 2
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
         return resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
     }
@@ -482,24 +488,36 @@ class RosterAiScannerService(
         return Bitmap.createScaledBitmap(bitmap, w, h, true)
     }
 
-    private fun renderPdfPages(resolver: ContentResolver, uri: Uri, maxPages: Int): List<Bitmap> {
+    private suspend fun renderPdfPages(resolver: ContentResolver, uri: Uri, maxPages: Int): List<Bitmap> {
         val result = mutableListOf<Bitmap>()
-        val pfd: ParcelFileDescriptor = resolver.openFileDescriptor(uri, "r") ?: return result
-        pfd.use { descriptor ->
-            PdfRenderer(descriptor).use { renderer ->
-                val count = min(renderer.pageCount, maxPages)
-                for (i in 0 until count) {
-                    renderer.openPage(i).use { page ->
+        val descriptor = resolver.openFileDescriptor(uri, "r") ?: return result
+        val renderer = try {
+            PdfRenderer(descriptor)
+        } catch (error: Exception) {
+            descriptor.close()
+            throw error
+        }
+        try {
+            renderer.use {
+                if (renderer.pageCount > maxPages) {
+                    throw RosterDocumentException("This PDF exceeds $maxPages pages. Split it before importing so every page can be reviewed.")
+                }
+                for (index in 0 until renderer.pageCount) {
+                    currentCoroutineContext().ensureActive()
+                    renderer.openPage(index).use { page ->
                         val scale = min(2f, 1200f / max(page.width, page.height))
                         val width = (page.width * scale).toInt().coerceAtLeast(1)
                         val height = (page.height * scale).toInt().coerceAtLeast(1)
-                        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                        Canvas(bmp).drawColor(Color.WHITE)
-                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        result.add(bmp)
+                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                        result.add(bitmap)
+                        Canvas(bitmap).drawColor(Color.WHITE)
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                     }
                 }
             }
+        } catch (error: Exception) {
+            result.forEach { it.recycle() }
+            throw error
         }
         return result
     }
@@ -569,7 +587,8 @@ class RosterAiScannerService(
         val sheetNames = mutableListOf<String>()
         if (orderedSheets.isNotEmpty()) {
             orderedSheets.forEach { (sheetName, targetPath) ->
-                val fullPath = if (targetPath.startsWith("xl/")) targetPath else "xl/${targetPath.trimStart('/')}"
+                val relativePath = targetPath.trimStart('/')
+                val fullPath = if (relativePath.startsWith("xl/")) relativePath else "xl/$relativePath"
                 val bytes = worksheets[fullPath] ?: worksheets.entries.firstOrNull { it.key.endsWith(targetPath.substringAfterLast('/')) }?.value
                 if (bytes != null) {
                     sheetNames.add(sheetName)

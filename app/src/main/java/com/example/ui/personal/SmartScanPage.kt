@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.example.ai.RosterAiScannerService
+import com.example.ai.RosterDocumentException
 import com.example.data.personal.readPersonalDocument
 import com.example.data.scan.*
 import com.example.domain.personal.*
@@ -126,6 +127,8 @@ internal fun SmartScanPage(
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (error: RosterDocumentException) {
+            state = error.message.orEmpty()
         } catch (_: Exception) {
             state = "Could not open this roster. Legacy XLS files require conversion to XLSX, CSV or TSV."
         }

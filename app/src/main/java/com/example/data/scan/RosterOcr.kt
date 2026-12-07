@@ -44,7 +44,6 @@ internal suspend fun prepareRosterPage(
     }
     require(turns.all { it > width * height * .01f }) { "Invalid crop corners" }
     val matrix = Matrix()
-    val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val ok = matrix.setPolyToPoly(polygon, 0, floatArrayOf(0f, 0f, width.toFloat(), 0f,
         width.toFloat(), height.toFloat(), 0f, height.toFloat()), 0, 4)
     require(ok) { "Invalid crop corners" }
@@ -57,7 +56,14 @@ internal suspend fun prepareRosterPage(
         )))
         paint.colorFilter = ColorMatrixColorFilter(grey)
     }
-    Canvas(out).drawBitmap(bitmap, matrix, paint)
-    if (rotation == 0) out else Bitmap.createBitmap(out, 0, 0, width, height,
-        Matrix().apply { postRotate(rotation.toFloat()) }, true).also { if (it !== out) out.recycle() }
+    val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    var processed: Bitmap? = null
+    try {
+        Canvas(out).drawBitmap(bitmap, matrix, paint)
+        processed = if (rotation == 0) out else Bitmap.createBitmap(out, 0, 0, width, height,
+            Matrix().apply { postRotate(rotation.toFloat()) }, true)
+        processed
+    } finally {
+        if (processed !== out) out.recycle()
+    }
 }

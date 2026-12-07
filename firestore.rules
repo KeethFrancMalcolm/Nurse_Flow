@@ -704,11 +704,17 @@ service cloud.firestore {
                        (isAdmin() || (isSignedIn() && existing().get('ownerUid', '') == request.auth.uid));
     }
 
+    function personalLegacyDuty(data) {
+      return data.get('isPersonalEdit', false) == true ||
+             data.get('rosterId', '').matches('^personal_.*');
+    }
+
     match /rosters/{rosterId} {
       allow get: if isValidId(rosterId) && isSignedIn() &&
-                    (isAdmin() || existing().status == 'PUBLISHED' || existing().uploadedByUid == request.auth.uid || request.auth.uid in existing().reviewerUids);
+                    (isAdmin() || existing().uploadedByUid == request.auth.uid ||
+                     (existing().get('isPersonalRoster', false) == false && request.auth.uid in existing().reviewerUids));
       allow list: if isSignedIn() &&
-                     (isBootstrappedAdmin() || resource.data.status == 'PUBLISHED' || resource.data.uploadedByUid == request.auth.uid || request.auth.uid in resource.data.reviewerUids);
+                     (isBootstrappedAdmin() || resource.data.uploadedByUid == request.auth.uid);
       allow create: if isValidId(rosterId) &&
                        isSignedIn() &&
                        isValidRoster(incoming()) &&
@@ -723,11 +729,31 @@ service cloud.firestore {
       allow delete: if isValidId(rosterId) && isAdmin();
     }
 
+    function authorizedDutyUpdate(previous, next) {
+      let changed = next.diff(previous).affectedKeys();
+      let personal = previous.uploadedByUid == request.auth.uid &&
+                     (previous.published == false || personalLegacyDuty(previous));
+      return !changed.hasAny([
+               'createdAt', 'originalShiftCode', 'originalShiftType',
+               'originalStartTime', 'originalEndTime', 'originalRosterRef'
+             ]) &&
+             (isAdmin() || (previous.nurseId == request.auth.uid && changed.hasOnly(personal ? [
+               'date', 'monthKey', 'shiftCode', 'shiftType', 'combinedShiftCodes',
+               'dayStatus', 'customLeaveCode', 'customColorHex', 'startTime', 'endTime',
+               'durationHours', 'confirmationStatus', 'actualDutyStatus', 'isPersonalEdit',
+               'deleted', 'notes', 'changeHistoryCount', 'lastChangedSummary', 'updatedAt'
+             ] : [
+               'confirmationStatus', 'actualDutyStatus', 'notes',
+               'changeHistoryCount', 'lastChangedSummary', 'updatedAt'
+             ])));
+    }
+
     match /duty_entries/{entryId} {
       allow get: if isValidId(entryId) && isSignedIn() &&
-                    (isAdmin() || existing().nurseId == request.auth.uid || existing().published == true || request.auth.uid in existing().reviewerUids);
+                    (isAdmin() || existing().nurseId == request.auth.uid ||
+                     (!personalLegacyDuty(existing()) && request.auth.uid in existing().reviewerUids));
       allow list: if isSignedIn() &&
-                     (isBootstrappedAdmin() || resource.data.nurseId == request.auth.uid || resource.data.published == true || request.auth.uid in resource.data.reviewerUids);
+                     (isBootstrappedAdmin() || resource.data.nurseId == request.auth.uid);
       allow create: if isValidId(entryId) &&
                        isSignedIn() &&
                        isValidDutyEntry(incoming()) &&
@@ -739,28 +765,8 @@ service cloud.firestore {
                          ) ||
                          isAdmin()
                        );
-      allow update: if isValidId(entryId) &&
-                       isSignedIn() &&
-                       isValidDutyEntry(incoming()) &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().originalShiftCode == existing().originalShiftCode &&
-                       incoming().originalShiftType == existing().originalShiftType &&
-                       incoming().originalStartTime == existing().originalStartTime &&
-                       incoming().originalEndTime == existing().originalEndTime &&
-                       incoming().originalRosterRef == existing().originalRosterRef &&
-                       (
-                         isAdmin() ||
-                         (
-                           existing().nurseId == request.auth.uid &&
-                           incoming().nurseId == existing().nurseId &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'date', 'monthKey', 'shiftCode', 'shiftType', 'combinedShiftCodes',
-                             'dayStatus', 'customLeaveCode', 'customColorHex', 'startTime', 'endTime',
-                             'durationHours', 'confirmationStatus', 'actualDutyStatus', 'isPersonalEdit',
-                             'deleted', 'notes', 'changeHistoryCount', 'lastChangedSummary', 'updatedAt'
-                           ])
-                         )
-                       );
+      allow update: if isValidId(entryId) && isSignedIn() &&
+                       authorizedDutyUpdate(existing(), incoming()) && isValidDutyEntry(incoming());
       allow delete: if isValidId(entryId) &&
                        (
                          isAdmin() ||
@@ -771,6 +777,24 @@ service cloud.firestore {
                            existing().get('isPersonalEdit', false) == true
                          )
                        );
+    }
+
+    function approvedDutyChange(originalRequest) {
+      let path = /databases/$(database)/documents/duty_entries/$(originalRequest.originalDutyId);
+      let previous = get(path).data;
+      let next = getAfter(path).data;
+      return originalRequest.targetNurseId == '' &&
+             isValidId(originalRequest.originalDutyId) &&
+             previous.nurseId == originalRequest.requesterId &&
+             previous.published == true &&
+             previous.get('deleted', false) == false &&
+             !personalLegacyDuty(previous) &&
+             previous.date == originalRequest.originalDate &&
+             previous.shiftType == originalRequest.originalShiftType &&
+             next.nurseId == previous.nurseId &&
+             next.date == originalRequest.proposedDate &&
+             next.shiftType == originalRequest.proposedShiftType &&
+             next.updatedAt == request.time;
     }
 
     match /shift_exchanges/{exchangeId} {
@@ -784,7 +808,10 @@ service cloud.firestore {
                        isValidShiftExchange(incoming()) &&
                        (isAdmin() || incoming().requesterId == request.auth.uid) &&
                        incoming().requesterId in incoming().participantUids &&
-                       incoming().status in ['PENDING_PEER', 'PENDING_SUPERVISOR'];
+                       ((incoming().targetNurseId == '' && incoming().status == 'PENDING_SUPERVISOR') ||
+                        (incoming().targetNurseId != incoming().requesterId &&
+                         incoming().targetNurseId in incoming().participantUids &&
+                         incoming().status == 'PENDING_PEER'));
 
       allow update: if isValidId(exchangeId) &&
                        isSignedIn() &&
@@ -794,7 +821,14 @@ service cloud.firestore {
                        incoming().originalDutyId == existing().originalDutyId &&
                        !(existing().status in ['APPROVED', 'REJECTED', 'CANCELLED']) &&
                        (
-                         isAdmin() ||
+                         (
+                           isAdmin() &&
+                           existing().status == 'PENDING_ADMIN' &&
+                           (incoming().status == 'REJECTED' ||
+                            (incoming().status == 'APPROVED' && approvedDutyChange(existing()))) &&
+                           incoming().adminUid == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'adminUid', 'updatedAt'])
+                         ) ||
                          (
                            existing().status == 'PENDING_PEER' &&
                            existing().targetNurseId == request.auth.uid &&
