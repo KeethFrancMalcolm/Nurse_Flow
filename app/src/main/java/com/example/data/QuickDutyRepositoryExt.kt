@@ -11,6 +11,7 @@ import com.example.model.QuickDutyOperation
 import com.example.model.ShiftType
 import com.example.model.UndoableDutyAction
 import com.example.model.UserProfile
+import com.example.model.UserRole
 import com.google.firebase.firestore.FieldValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
@@ -139,16 +140,18 @@ suspend fun NurseFlowRepository.applyQuickDutyChange(
 ): Result<UndoableDutyAction?> {
     return try {
         val uid = requireUserId()
-        val requiresApproval = actor.operatingModeEnum == OperatingMode.CONNECTED_HOSPITAL &&
-            duty.published && !duty.isPersonalEdit && !duty.rosterId.startsWith("personal_") &&
+        val requiresApproval = duty.published && !duty.isPersonalEdit && !duty.rosterId.startsWith("personal_") &&
             duty.nurseId == uid &&
             (newDate != duty.date || newShiftCode != duty.shiftCode || newShiftType != duty.shiftTypeEnum ||
                 newStartTime != duty.startTime || newEndTime != duty.endTime)
 
         if (requiresApproval) {
+            require(newStartTime == newShiftType.defaultStart && newEndTime == newShiftType.defaultEnd) {
+                "Choose a standard shift time for this connected duty change request."
+            }
             return submitShiftExchange(
                 duty, null, newDate.trim(), newShiftType,
-                reason.trim().ifBlank { "Quick calendar duty change" }.padEnd(3, '.'),
+                reason.trim().takeIf { it.length >= 3 } ?: "Quick calendar duty change",
                 supervisorUid, actor,
             ).map { null }
         }
@@ -261,6 +264,8 @@ suspend fun NurseFlowRepository.deletePlannedPersonalDuty(
 ): Result<UndoableDutyAction> {
     return try {
         val uid = requireUserId()
+        require(!duty.published || duty.isPersonalEdit || duty.rosterId.startsWith("personal_") ||
+            actor.roleEnum == UserRole.ADMINISTRATOR) { "An official assignment requires an authorized roster change." }
         val canHardDelete = duty.isPersonalEdit && duty.nurseId == uid && duty.uploadedByUid == uid
         if (canHardDelete) {
             db.collection("duty_entries").document(duty.id).delete().await()

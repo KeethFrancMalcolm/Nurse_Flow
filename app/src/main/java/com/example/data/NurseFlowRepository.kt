@@ -752,6 +752,16 @@ class NurseFlowRepository(
         val rosterId = "roster_${UUID.randomUUID().toString().take(12)}"
         return try {
             val uid = requireUserId()
+            require(draft.entries.isNotEmpty() && draft.entries.none { it.uncertain }) {
+                "Correct or remove uncertain entries before saving the roster."
+            }
+            require(isPersonalRoster || draft.entries.all { it.matchedNurseId.isNotBlank() }) {
+                "Match each official assignment to an employee before saving."
+            }
+            val distinctAssignments = draft.entries.distinctBy {
+                Triple(if (isPersonalRoster) uid else it.matchedNurseId, it.date, it.shiftCode.trim().uppercase())
+            }
+            require(distinctAssignments.size == draft.entries.size) { "Resolve duplicate assignments before saving." }
             val reviewerUids = if (isPersonalRoster) {
                 listOf(uid)
             } else {
@@ -1289,37 +1299,35 @@ class NurseFlowRepository(
         return try {
             requireUserId()
             val newStatus = if (approve) LeaveRequestStatus.APPROVED.name else LeaveRequestStatus.REJECTED.name
-            val batch = db.batch()
-            batch.update(
-                db.collection("leave_requests").document(request.id),
-                mapOf(
+            val requestRef = db.collection("leave_requests").document(request.id)
+            db.runTransaction { transaction ->
+                val current = transaction.get(requestRef).toObject(LeaveRequest::class.java)
+                    ?: error("This leave request is no longer available.")
+                check(current.status in setOf(LeaveRequestStatus.PENDING.name, LeaveRequestStatus.SUPERVISOR_VERIFIED.name)) {
+                    "This leave request has already been decided."
+                }
+                if (approve) {
+                    val year = LocalDate.parse(current.startDate).year
+                    val balance = db.collection("leave_balances").document("${current.nurseId}_${current.categoryCode}_$year")
+                    val snapshot = transaction.get(balance)
+                    if (snapshot.exists()) {
+                        val used = (snapshot.getDouble("used") ?: 0.0) + current.daysRequested
+                        val opening = snapshot.getDouble("openingBalance") ?: 0.0
+                        val earned = snapshot.getDouble("earned") ?: 0.0
+                        val adjustments = snapshot.getDouble("adjustments") ?: 0.0
+                        transaction.update(balance, mapOf(
+                            "used" to used,
+                            "remainingBalance" to (opening + earned + adjustments - used),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ))
+                    }
+                }
+                transaction.update(requestRef, mapOf(
                     "status" to newStatus,
                     "adminNote" to note.trim().take(280),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-            if (approve) {
-                val year = request.startDate.take(4).toLongOrNull() ?: LocalDate.now().year.toLong()
-                val balId = "${request.nurseId}_${request.categoryCode}_$year"
-                val balRef = db.collection("leave_balances").document(balId)
-                val balSnap = balRef.get().await()
-                if (balSnap.exists()) {
-                    val used = (balSnap.getDouble("used") ?: 0.0) + request.daysRequested
-                    val opening = balSnap.getDouble("openingBalance") ?: 0.0
-                    val earned = balSnap.getDouble("earned") ?: 0.0
-                    val adj = balSnap.getDouble("adjustments") ?: 0.0
-                    val remaining = opening + earned + adj - used
-                    batch.update(
-                        balRef,
-                        mapOf(
-                            "used" to used,
-                            "remainingBalance" to remaining,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-            }
-            batch.commit().await()
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ))
+            }.await()
             createNotification(
                 recipientUid = request.nurseId,
                 title = if (approve) "Leave Request Approved" else "Leave Request Declined",

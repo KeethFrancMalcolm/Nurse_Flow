@@ -18,7 +18,7 @@ import org.junit.Test
 class Part3RegressionTest {
     @Test
     fun combinedDutyTextMeetsMinimumContrastAcrossCustomAndDefaultColors() {
-        val custom = listOf("030303", "FFFFFF", "00FF00", "0000FF", "FF0000", "A800B8").mapIndexed { i, color ->
+        val custom = listOf("000000", "030303", "FFFFFF", "00FF00", "0000FF", "FF0000", "A800B8").mapIndexed { i, color ->
             Shift("X$i", "Custom", "07:00", "13:00", color)
         }
         val day = "2026-12-07"

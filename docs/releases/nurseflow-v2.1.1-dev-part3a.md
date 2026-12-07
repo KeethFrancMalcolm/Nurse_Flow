@@ -3,7 +3,9 @@
 ### Changes
 
 - Includes the Part 2 Self-managed appearance, calendar, overtime, profile and offline SmartScan improvements.
-- Adds Part 3A regression coverage and hardens roster import limits and connected access.
+- Improves small duty-label contrast and pauses dashboard refreshes when the activity stops.
+- Bounds scanner allocations, refuses over-limit PDFs before partial import, and requires consent for the legacy cloud scanner. Missing dates and unknown codes stay out of cloud scan results.
+- Protects official schedules until approval, rejects incomplete peer swaps, checks membership revocation, and updates configured leave balances in a transaction.
 
 ### Known limitations
 

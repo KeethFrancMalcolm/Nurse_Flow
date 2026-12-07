@@ -30,7 +30,7 @@ internal fun semanticShift(shift: Shift, dark: Boolean): Color {
     val base = hexColor(shift.color)
     val backdrop = if (dark) Color.Black else Color.White
     val toned = lerp(base, backdrop, if (dark) 0.66f else 0.46f)
-    return if (dutyContrast(dutyForeground(dark), toned) >= 4.5f) toned else lerp(base, backdrop, 0.60f)
+    return if (dutyContrast(dutyForeground(dark), toned) >= 4.5f) toned else lerp(base, backdrop, 0.74f)
 }
 
 internal fun dutySegments(duty: List<Duty>, leave: Leave?, holiday: Boolean, dark: Boolean): List<Color> {

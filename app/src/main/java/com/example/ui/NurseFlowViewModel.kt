@@ -595,8 +595,12 @@ class NurseFlowViewModel(
                 _snackbarMessage.value = "Select your name row from 'Is this your roster?' before importing."
                 return
             }
-            draft.entries.filter { it.sourceRowIndex == selectedRow }
-                .ifEmpty { draft.entries }
+            val employee = draft.detectedEmployees.singleOrNull { it.rowIndex == selectedRow }
+            if (employee == null) {
+                _snackbarMessage.value = "The selected row is ambiguous. Scan a single employee row or enter duties manually."
+                return
+            }
+            draft.entries.filter { it.sourceRowIndex == selectedRow && it.nurseName == employee.nurseName }
         } else {
             draft.entries
         }

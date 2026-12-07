@@ -128,6 +128,26 @@ fun RosterScannerSection(
         if (uri != null) onLoadDocument(context.contentResolver, uri)
     }
 
+    var confirmUpload by remember { mutableStateOf(false) }
+    if (confirmUpload) {
+        AlertDialog(
+            onDismissRequest = { confirmUpload = false },
+            title = { Text("Send this roster for cloud recognition?") },
+            text = {
+                Text("Google’s cloud service will receive the selected document and relevant staff-directory details. " +
+                    "Only continue with a roster you are authorized to share and that contains no patient information. " +
+                    "You can cancel and use manual entry or Self-managed SmartScan.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmUpload = false
+                    onAnalyzeWithGemini(if (isPersonalMode) null else selectedDept, monthInput.trim())
+                }) { Text("Send roster") }
+            },
+            dismissButton = { TextButton(onClick = { confirmUpload = false }) { Text("Cancel") } },
+        )
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         // Scanner Hero Banner & 2-Option Entry
         Card(
@@ -155,7 +175,7 @@ fun RosterScannerSection(
                     text = if (isPersonalMode) {
                         "Snap a photo with your camera or upload a printed/handwritten roster image, PDF, or Excel sheet. Gemini detects roster dates and highlights your row for one-tap import."
                     } else {
-                        "Use Camera or Upload a File (images, PDF, Excel/CSV). Gemini extracts staff rows, roster dates, and shift codes without inventing illegible entries."
+                        "Use Camera or Upload a File (images, PDF, Excel/CSV). Cloud recognition proposes staff rows, dates and shift codes for review."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -297,7 +317,7 @@ fun RosterScannerSection(
                         if (scannerState.loadedDocument != null) {
                             OutlinedButton(
                                 onClick = {
-                                    onAnalyzeWithGemini(if (isPersonalMode) null else selectedDept, monthInput.trim())
+                                    confirmUpload = true
                                 },
                                 modifier = Modifier.weight(1f).testTag("scanner_retry_btn")
                             ) {
@@ -418,7 +438,7 @@ fun RosterScannerSection(
 
                     Button(
                         onClick = {
-                            onAnalyzeWithGemini(if (isPersonalMode) null else selectedDept, monthInput.trim())
+                            confirmUpload = true
                         },
                         enabled = !scannerState.isAnalyzingAi && (isPersonalMode || selectedDept != null || departments.isEmpty()),
                         modifier = Modifier.fillMaxWidth().testTag("run_gemini_scan_btn")

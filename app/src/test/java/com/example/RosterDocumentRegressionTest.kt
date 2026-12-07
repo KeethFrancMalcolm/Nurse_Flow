@@ -99,6 +99,27 @@ class RosterDocumentRegressionTest {
     }
 
     @Test
+    fun cloudReviewExcludesMissingDatesAndUnrecognizedCodes() = runBlocking {
+        val gateway = object : RosterExtractionGateway {
+            override val gatewayName = "Synthetic provider"
+            override suspend fun generateStructuredRosterJson(promptText: String, images: List<Bitmap>) =
+                """{"entries":[
+                  {"nurseName":"Nurse A","date":"2027-01-01","rawCode":"N","shiftCategory":"NIGHT","confidence":0.98},
+                  {"nurseName":"Nurse A","date":"2027-01-02","rawCode":"??","shiftCategory":"MORNING","confidence":0.98},
+                  {"nurseName":"Nurse A","date":"2027-02-30","rawCode":"E","shiftCategory":"EVENING","confidence":0.98},
+                  {"nurseName":"Nurse A","rawCode":"M","shiftCategory":"MORNING","confidence":0.98}
+                ]}"""
+        }
+        val draft = RosterAiScannerService(gateway).extractRosterWithGemini(
+            LoadedRosterDocument("fixture.csv", "text/csv", emptyList(), "date,shift"),
+            "", "2027-01", emptyList(), emptyList(), UserProfile(),
+        )
+        assertEquals(listOf("N"), draft.entries.map { it.shiftCode })
+        assertEquals("2027-01-01", draft.entries.single().date)
+        assertTrue(draft.summaryNotes.contains("3 incomplete or unrecognized row(s)"))
+    }
+
+    @Test
     fun profilePhotoRoundTripsFromInstallPrivateStorage() = runBlocking {
         val owner = "part3-test-owner"
         val file = photoFile(context, owner)

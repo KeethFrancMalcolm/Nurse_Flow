@@ -694,6 +694,14 @@ jobs:
           name: ${{ needs.android-unit-lint-apk.outputs.apk_artifact_name }}
           path: build-artifacts/release-input
 
+      - name: Ensure APK verification tools are installed
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK root required}}"
+          if [[ ! -x "$SDK_ROOT/build-tools/36.0.0/apksigner" || ! -x "$SDK_ROOT/build-tools/36.0.0/aapt2" ]]; then
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_ROOT" "build-tools;36.0.0"
+          fi
+
       - name: Verify certificate, checksum and manifest and prepare release notes
         id: release
         env:

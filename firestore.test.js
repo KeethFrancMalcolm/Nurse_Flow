@@ -1402,6 +1402,48 @@ test("Security Audit: Cross-organization / non-participant access denial across 
     })
   );
 
+  const nurseADb = testEnv.authenticatedContext(NURSE_A_UID).firestore();
+  const roster = adminDb.collection("rosters").doc("roster_draft_a");
+  await assertFails(nurseADb.collection("rosters").doc("roster_draft_a").update({
+    status: "PUBLISHED", updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(roster.update({ status: "PUBLISHED", updatedAt: serverTimestamp() }));
+  await assertFails(externalNurseDb.collection("rosters").where("status", "==", "PUBLISHED").get());
+
+  const overtime = adminDb.collection("overtime_records").doc("ot_a1");
+  await assertFails(nurseADb.collection("overtime_records").doc("ot_a1").update({
+    status: "APPROVED", updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(overtime.update({ status: "APPROVED", updatedAt: serverTimestamp() }));
+  await assertFails(overtime.update({ status: "REJECTED", updatedAt: serverTimestamp() }));
+
+  const leave = adminDb.collection("leave_requests").doc("lr_a1");
+  const anotherLeave = adminDb.collection("leave_requests").doc("lr_a2");
+  const template = (await leave.get()).data();
+  await assertSucceeds(anotherLeave.set({
+    ...template, startDate: "2026-12-17", endDate: "2026-12-18", daysRequested: 2,
+  }));
+  await assertFails(nurseADb.collection("leave_requests").doc("lr_a1").update({
+    status: "APPROVED", updatedAt: serverTimestamp(),
+  }));
+  const balance = adminDb.collection("leave_balances").doc("lb_a1");
+  const approveLeave = ref => adminDb.runTransaction(async transaction => {
+    const request = (await transaction.get(ref)).data();
+    const current = (await transaction.get(balance)).data();
+    if (request.status !== "PENDING") throw new Error("already decided");
+    transaction.update(balance, {
+      used: current.used + request.daysRequested,
+      remainingBalance: current.remainingBalance - request.daysRequested,
+      updatedAt: serverTimestamp(),
+    });
+    transaction.update(ref, {
+      status: "APPROVED", adminNote: "Reviewed", updatedAt: serverTimestamp(),
+    });
+  });
+  const leaveResults = await Promise.allSettled([approveLeave(leave), approveLeave(anotherLeave), approveLeave(leave)]);
+  assert.equal(leaveResults.filter(result => result.status === "fulfilled").length, 2);
+  assert.equal((await balance.get()).data().used, 7);
+
   // External Hospital B nurse cannot read private Hospital A draft rosters, overtime, leave balances, or leave requests
   await assertFails(externalNurseDb.collection("rosters").doc("roster_draft_a").get());
   await assertFails(externalNurseDb.collection("overtime_records").doc("ot_a1").get());

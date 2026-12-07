@@ -21,7 +21,6 @@ import com.example.model.ShiftDictionaryItem
 import com.example.model.ShiftType
 import com.example.model.StaffDirectoryMember
 import com.example.model.UserProfile
-import com.example.model.safeEnum
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
@@ -40,6 +39,7 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.io.IOException
+import java.time.LocalDate
 import java.util.UUID
 import java.util.zip.ZipInputStream
 import kotlin.math.max
@@ -194,14 +194,17 @@ class RosterAiScannerService(
         currentUserProfile: UserProfile,
         onStageChange: (ScannerStage) -> Unit = {}
     ): ExtractedRosterDraft = withContext(Dispatchers.IO) {
-        val dictBlock = dictionary.filter { it.active }.joinToString("\n") {
+        val activeShifts = dictionary.filter { it.active }
+        val allowedCodes = (activeShifts.map { it.code } + ShiftType.entries.map { it.shortCode })
+            .mapTo(hashSetOf()) { it.trim().uppercase() }
+        val dictBlock = activeShifts.joinToString("\n") {
             "- Code '${it.code}' => ${it.category} (${it.label}), ${it.startTime}-${it.endTime} (${it.durationHours}h)"
         }
         val staffBlock = if (currentUserProfile.operatingModeEnum == OperatingMode.PERSONAL) {
             "- Self: ${currentUserProfile.fullName.ifBlank { currentUserProfile.displayName }} (Employee Code: ${currentUserProfile.employeeCode})"
         } else {
             staffList.filter { it.active }.joinToString("\n") {
-                "- ${it.displayName} (ID: ${it.employeeCode}, UID: ${it.staffUid}, Dept: ${it.departmentName})"
+                "- ${it.displayName} (ID: ${it.employeeCode}, Dept: ${it.departmentName})"
             }
         }
 
@@ -241,15 +244,18 @@ class RosterAiScannerService(
                         }
                     }
                     onStageChange(ScannerStage.DETECTING_STRUCTURE)
-                    val rawJson = gateway.generateStructuredRosterJson(
-                        promptText = batchPrompt,
-                        images = batchBitmaps.map { downscaleForUpload(it, 1400) }
-                    )
+                    val images = batchBitmaps.map { downscaleForUpload(it, 1400) }
+                    val rawJson = try {
+                        gateway.generateStructuredRosterJson(batchPrompt, images)
+                    } finally {
+                        images.forEachIndexed { index, image -> if (image !== batchBitmaps[index]) image.recycle() }
+                    }
                     onStageChange(ScannerStage.IDENTIFYING_EMPLOYEES)
                     val parsed = parseStructuredRosterJson(
                         rawJson = rawJson,
                         document = document,
                         fallbackMonthKey = targetMonthKey,
+                        allowedCodes = allowedCodes,
                         staffList = staffList,
                         currentUserProfile = currentUserProfile
                     )
@@ -276,6 +282,7 @@ class RosterAiScannerService(
                         rawJson = rawJson,
                         document = document,
                         fallbackMonthKey = targetMonthKey,
+                        allowedCodes = allowedCodes,
                         staffList = staffList,
                         currentUserProfile = currentUserProfile
                     )
@@ -287,6 +294,7 @@ class RosterAiScannerService(
             onStageChange(ScannerStage.MAPPING_SHIFT_CODES)
             val meta = lastDraftMeta ?: throw IllegalStateException("No extractable schedule data returned by Gemini.")
             val distinctEntries = allEntries.distinctBy { "${it.nurseName.lowercase()}|${it.date}|${it.shiftCode}|${it.sourceRowIndex}" }
+            require(distinctEntries.isNotEmpty()) { "No usable dated roster entries were returned." }
             val employees = buildDetectedEmployeeRows(distinctEntries, currentUserProfile)
             val preselectedRow = employees.firstOrNull { it.matchedSelf }?.rowIndex
                 ?: if (employees.size == 1) employees.first().rowIndex else null
@@ -317,6 +325,7 @@ class RosterAiScannerService(
         rawJson: String,
         document: LoadedRosterDocument,
         fallbackMonthKey: String,
+        allowedCodes: Set<String>,
         staffList: List<StaffDirectoryMember>,
         currentUserProfile: UserProfile
     ): ExtractedRosterDraft {
@@ -326,6 +335,7 @@ class RosterAiScannerService(
         val summaryNotes = root.optString("summaryNotes", "")
         val arr = root.optJSONArray("entries")
         val entries = mutableListOf<ExtractedRosterEntry>()
+        var skipped = 0
         val isPersonal = currentUserProfile.operatingModeEnum == OperatingMode.PERSONAL
 
         if (arr != null) {
@@ -333,6 +343,13 @@ class RosterAiScannerService(
                 val obj = arr.optJSONObject(i) ?: continue
                 val nurseName = obj.optString("nurseName", "").trim()
                 val empCode = obj.optString("employeeCode", "").trim()
+                val day = runCatching { LocalDate.parse(obj.optString("date").trim()) }.getOrNull()
+                val code = obj.optString("rawCode").trim()
+                val type = ShiftType.entries.firstOrNull { it.name.equals(obj.optString("shiftCategory").trim(), ignoreCase = true) }
+                if (day == null || code.uppercase() !in allowedCodes || type == null || nurseName.isBlank()) {
+                    skipped++
+                    continue
+                }
                 val matched = if (isPersonal) {
                     val selfMatches = matchesUserIdentity(nurseName, empCode, currentUserProfile)
                     if (selfMatches) {
@@ -343,15 +360,13 @@ class RosterAiScannerService(
                         )
                     } else null
                 } else {
-                    staffList.firstOrNull { member ->
-                        (empCode.isNotBlank() && member.employeeCode.equals(empCode, ignoreCase = true)) ||
-                            member.displayName.equals(nurseName, ignoreCase = true) ||
-                            member.displayName.contains(nurseName, ignoreCase = true) ||
-                            (nurseName.length >= 4 && nurseName.contains(member.displayName, ignoreCase = true))
+                    val matches = staffList.filter { member ->
+                        member.active && if (empCode.isNotBlank()) member.employeeCode.equals(empCode, ignoreCase = true)
+                        else member.displayName.equals(nurseName, ignoreCase = true)
                     }
+                    matches.singleOrNull()
                 }
-                val shiftType = safeEnum(obj.optString("shiftCategory"), ShiftType.MORNING)
-                val confidence = obj.optDouble("confidence", 0.7).coerceIn(0.0, 1.0)
+                val confidence = obj.optDouble("confidence", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
                 val uncertain = obj.optBoolean("uncertain", false) || confidence < 0.75 || (!isPersonal && matched == null)
                 val reason = buildString {
                     val r = obj.optString("uncertaintyReason", "").trim()
@@ -367,12 +382,12 @@ class RosterAiScannerService(
                         nurseName = nurseName.ifBlank { "Row Staff" },
                         matchedNurseId = matched?.staffUid ?: if (isPersonal) currentUserProfile.userId else "",
                         employeeCode = empCode.ifBlank { matched?.employeeCode ?: "" },
-                        date = obj.optString("date", "$monthKey-01"),
-                        shiftCode = obj.optString("rawCode", shiftType.shortCode).ifBlank { shiftType.shortCode },
-                        shiftType = shiftType,
-                        startTime = obj.optString("startTime", shiftType.defaultStart),
-                        endTime = obj.optString("endTime", shiftType.defaultEnd),
-                        durationHours = obj.optDouble("durationHours", shiftType.defaultHours),
+                        date = day.toString(),
+                        shiftCode = code,
+                        shiftType = type,
+                        startTime = obj.optString("startTime", type.defaultStart),
+                        endTime = obj.optString("endTime", type.defaultEnd),
+                        durationHours = obj.optDouble("durationHours", type.defaultHours),
                         confidence = confidence,
                         uncertain = uncertain,
                         uncertaintyReason = reason,
@@ -407,7 +422,9 @@ class RosterAiScannerService(
             periodDetectionReason = periodReason,
             sourceFileName = document.fileName,
             sourceMimeType = document.mimeType,
-            summaryNotes = summaryNotes,
+            summaryNotes = if (skipped == 0) summaryNotes else listOf(summaryNotes,
+                "$skipped incomplete or unrecognized row(s) were excluded. Use the source for manual entry."
+            ).filter(String::isNotBlank).joinToString("\n"),
             entries = entries,
             detectedUncertainCount = entries.count { it.uncertain }
         )

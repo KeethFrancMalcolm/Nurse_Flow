@@ -1,5 +1,26 @@
 # Development status
 
+## Part 3A pre-release checkpoint
+
+Part 2 is recoverable from local tag `nurseflow-part2-checkpoint` at `3c6e9d5bb30076d309cd5557d4efab25719f2cac` and the original signed APK. Part 3A is on `chatgpt/nurseflow-overhaul`. The Room schema, package and development certificate are retained.
+
+- Added measurable duty-text contrast checks, grouped date lookups and a lifecycle-aware Home clock. Verified the appearance resolver independently of device theme and dynamic palette availability.
+- Bounded scanner bitmap decoding, rejected PDFs beyond the fully reviewable page limit and cleaned temporary bitmaps. Automated tests opened an actual multi-sheet XLSX fixture, validated private profile photo storage, and exercised cloud fallback and rejection of omitted or unreadable duty data. Legacy cloud scanning asks before sending a document.
+- Hardened legacy connected reads and official edits. Single-duty approvals re-read the request and assignment and commit together. The rules deny finalizing incomplete peer swaps. Leave approvals update configured balances transactionally. Server-side membership and administrator changes are observed. Local Firestore tests used demo data.
+- Extended the Android workflow with an explicit pre-release tag and manual dispatch. Publication requires successful build, tests and lint, the original signing certificate, and checksum verification. A tagged run also requires GitHub's Android smoke matrix. Static validation and release-staging tests included rejected wrong signer, hash and version.
+
+### Validation and artifacts
+
+- Android unit and Robolectric tests passed 48/48. Debug APK assembly passed. Android lint passed with 0 errors, 68 warnings. The local Firestore emulator passed 17/17, including authorization, official publication, approval and concurrent decision checks. Five simulated ADB cases passed. The simulator exercised the shell assertions.
+- [Signed NurseFlow 2.1.1 development APK](/workspace/shared/downloads/NurseFlow-v2.1.1-dev.apk) and [SHA-256 checksum](/workspace/shared/downloads/NurseFlow-v2.1.1-dev.sha256). Version code 4, minSdk 24, targetSdk 36, 76,274,155 bytes. APK SHA-256 `b37ef6b17c075bda7186ccf1286f14e579fca0369c871f2f39219ef4202a6568`. Android signature and archive integrity verified. The certificate matches Part 2.
+- Candidate tag `nurseflow-v2.1.1-dev-part3a`. GitHub publication and hosted smoke verification are pending at this checkpoint.
+
+### Remaining release qualification
+
+Cloud has no KVM or attached Android device. Physical interaction, update installation, OCR accuracy and PDF rendering on Android, live holiday refresh, and interactive Google OAuth remain pending. The signed local artifact uses the missing-Firebase diagnostic configuration. Full Work-managed team isolation, invitations, versioned publication, multi-assignment peer approval, tenant-scoped authorization and idempotent submissions remain open. Production data and deployed rules were unchanged.
+
+[Part 3A coverage matrix, device checklist and release instructions](docs/testing/part-3a-validation.md)
+
 ## Part 2 debug APK checkpoint
 
 The local `chatgpt/nurseflow-overhaul` branch resumes from Part 1 commit `dfe819e`. The APK was built from the app sources in this checkpoint. Main and the existing signing lineage were preserved. This build uses the missing-Firebase diagnostic configuration.
