@@ -154,6 +154,8 @@ internal data class PersonalPreferences(
     val scanPreferredLayout: String = "",
     val scanOrientation: String = "HORIZONTAL",
     val scanMethod: String = "Offline",
+    val geminiEnabled: Boolean = false,
+    val geminiModel: String = "",
     val motionLevel: String = "",
     val waveProgress: Boolean = true,
 )

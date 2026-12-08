@@ -31,6 +31,8 @@ import com.example.domain.personal.*
 import com.example.domain.scan.*
 import java.io.File
 import java.time.YearMonth
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 import kotlin.math.pow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -42,17 +44,24 @@ private data class PageAdjustment(
 
 @Composable
 internal fun SmartScanPage(
-    records: List<PersonalRecord>, busy: Boolean, templates: List<RosterTemplate>, defaultCycle: Int, motion: Boolean,
-    close: () -> Unit, manual: () -> Unit, runAction: PersonalAction, merge: suspend (List<PersonalRecord>) -> Int,
+    records: List<PersonalRecord>, busy: Boolean, prefs: PersonalPreferences,
+    close: () -> Unit, manual: () -> Unit, runAction: PersonalAction, feedback: () -> Unit,
+    importReviewed: suspend (List<PersonalRecord>, List<Pair<Duty, Duty>>) -> Int,
     saveTemplates: suspend ((List<RosterTemplate>) -> List<RosterTemplate>) -> Unit,
 ) {
     val context = LocalContext.current
     val resolver = context.contentResolver
+    val templates = prefs.rosterTemplates
+    val motion = prefs.motion
+    val defaultCycle = prefs.scanStartDay ?: prefs.cycleDay
+    val preferred = templates.firstOrNull { it.name == prefs.scanPreferredLayout }
+    val gemini = remember(context) { PersonalGeminiKey(context.applicationContext) }
     val shifts = records.shiftDefinitions()
     val categories = records.leaveCategories()
-    val existing = records.mapTo(hashSetOf()) { it.key }
+    val stored = records.associateBy { it.key }
+    val parser = remember(shifts, categories, prefs.scanAliases) { ShiftInterpreter(shifts, categories, prefs.scanAliases) }
     var state by remember { mutableStateOf("Choose a roster") }
-    var cycle by rememberSaveable { mutableIntStateOf(defaultCycle) }
+    var cycle by rememberSaveable { mutableIntStateOf(preferred?.cycleDay ?: defaultCycle) }
     var startMonth by rememberSaveable {
         val today = java.time.LocalDate.now()
         mutableStateOf(YearMonth.from(today).minusMonths(if (today.dayOfMonth < cycle) 1 else 0).toString())
@@ -60,10 +69,28 @@ internal fun SmartScanPage(
     var templateName by rememberSaveable { mutableStateOf("") }
     var savingTemplate by rememberSaveable { mutableStateOf(false) }
     var removingTemplate by rememberSaveable { mutableStateOf(false) }
-    var activeTemplateName by rememberSaveable { mutableStateOf<String?>(null) }
-    var orientation by rememberSaveable { mutableStateOf(ScanOrientation.HORIZONTAL) }
+    var activeTemplateName by rememberSaveable { mutableStateOf(preferred?.name) }
+    var orientation by rememberSaveable {
+        mutableStateOf(ScanOrientation.entries.firstOrNull { it.name == (preferred?.orientation ?: prefs.scanOrientation) }
+            ?: ScanOrientation.HORIZONTAL)
+    }
     var pages by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var page by remember { mutableIntStateOf(0) }
+    var textPages by remember { mutableStateOf<Map<Int, List<ScanToken>>>(emptyMap()) }
+    var pdf by remember { mutableStateOf(false) }
+    var align by rememberSaveable { mutableStateOf(prefs.scanMethod != "Offline") }
+    var firstDay by rememberSaveable { mutableStateOf("") }
+    var lastDay by rememberSaveable { mutableStateOf("") }
+    var rowName by rememberSaveable { mutableStateOf("") }
+    var priorManual by remember { mutableStateOf<ScanEmployee?>(null) }
+    var cloudPreview by remember { mutableStateOf<Bitmap?>(null) }
+    var cloudDates by remember { mutableStateOf(emptyList<LocalDate>()) }
+    val replacements = remember { mutableStateMapOf<String, Boolean>() }
+
+    DisposableEffect(cloudPreview) {
+        val preview = cloudPreview
+        onDispose { preview?.recycle() }
+    }
     val adjustments = remember { mutableStateMapOf<Int, PageAdjustment>() }
     var employees by remember { mutableStateOf<List<ScanEmployee>>(emptyList()) }
     var selected by remember { mutableIntStateOf(-1) }
@@ -79,6 +106,7 @@ internal fun SmartScanPage(
         selected = -1
         corrections.clear()
         excluded.clear()
+        replacements.clear()
     }
 
     fun chooseLayout(layout: RosterTemplate?) {
@@ -96,6 +124,9 @@ internal fun SmartScanPage(
         adjustments.clear()
         clearRows()
         tables = emptyList()
+        pdf = false
+        textPages = emptyMap()
+        priorManual = null
     }
 
     suspend fun load(uri: android.net.Uri) {
@@ -112,12 +143,22 @@ internal fun SmartScanPage(
             val image = mime.startsWith("image/") || mime == "application/pdf" || name.endsWith(".pdf", true) ||
                 listOf(".jpg", ".jpeg", ".png", ".webp").any { name.endsWith(it, true) }
             if (workbook || image) {
-                val loaded = RosterAiScannerService().loadDocumentForPreview(resolver, uri)
+                val loaded = RosterAiScannerService().loadDocumentForPreview(resolver, uri, imageMaxDimension = 3072)
                 pages = loaded.previewBitmaps
+                pdf = loaded.mimeType == "application/pdf"
+                if (pdf) {
+                    textPages = try { readPdfRosterText(resolver, uri) } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) { emptyMap() }
+                }
                 if (workbook) {
                     tables = withContext(Dispatchers.Default) { readRosterWorksheets(requireNotNull(loaded.tabularGridText)) }
                     state = "Choose the roster period and orientation"
-                } else state = "Adjust the document before recognition"
+                } else state = when {
+                    pdf && textPages.values.any { it.isNotEmpty() } -> "PDF with selectable text. Pages without a readable text grid use image OCR."
+                    pdf -> "PDF uses image OCR on this device. Scanned pages keep their original handwriting."
+                    else -> "Adjust the document before recognition"
+                }
             } else {
                 tables = withContext(Dispatchers.IO) {
                     val text = requireNotNull(resolver.openInputStream(uri)).readPersonalDocument()
@@ -145,7 +186,7 @@ internal fun SmartScanPage(
                 clearReview()
                 state = "Preparing photo…"
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                pages = listOf(com.example.data.personal.readPhoto(context, uri))
+                pages = listOf(com.example.data.personal.readPhoto(context, uri, maxDimension = 3072))
                 state = "Adjust the document before recognition"
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -167,10 +208,30 @@ internal fun SmartScanPage(
 
     val accepted = row?.cells.orEmpty().mapIndexedNotNull { index, cell ->
         val corrected = reviewCell(index, cell)
-        if (excluded[index] == true) null else resolveScanCell(corrected, shifts, categories)
+        if (excluded[index] == true) null else if (corrected.uncertain) null else parser.record(corrected.day.toString(), corrected.raw)
     }
-    val selection = selectImportableRecords(accepted, existing)
+    val selection = selectImportableRecords(accepted, stored.keys)
     val available = selection.available
+    val changes = accepted.filterIsInstance<Duty>().groupBy { it.key }.mapNotNull { (key, duties) ->
+        val old = stored[key] as? Duty
+        if (old == null || replacements[key] != true || duties.size != 1 || old == duties.single()) null
+        else old to duties.single()
+    }
+
+    fun finishAligned(cells: List<ScanCell>, name: String, imagePage: Int) {
+        val label = name.ifBlank { "Selected employee row" }
+        val earlier = priorManual?.takeIf { it.label == label }?.cells.orEmpty()
+        val entries = (earlier + cells).groupBy { it.day }.map { (date, values) ->
+            values.singleOrNull() ?: ScanCell(date, values.map { it.raw }.distinct().joinToString(" / "), uncertain = true)
+        }.sortedBy { it.day }
+        val scanned = ScanEmployee(imagePage, label, entries)
+        priorManual = scanned
+        clearRows()
+        employees = listOf(scanned)
+        selected = 0
+        state = "Review the aligned employee row"
+        feedback()
+    }
 
     Page(title = "SmartScan", back = close) {
         ToneCard(MaterialTheme.colorScheme.surfaceContainerHigh) {
@@ -204,7 +265,9 @@ internal fun SmartScanPage(
             }
         }
         pages.getOrNull(page)?.let { bitmap ->
-            val adjustment = adjustments[page] ?: PageAdjustment()
+            val savedCrop = template?.takeIf { it.originalPage == page && it.rowCorners.size == 8 }
+            val adjustment = adjustments[page] ?: PageAdjustment(
+                rotation = savedCrop?.rotation ?: 0, contrast = prefs.scanContrast, corners = savedCrop?.rowCorners ?: fullPage)
             if (pages.size > 1) {
                 Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                     TextButton(enabled = page > 0, onClick = { page-- }) { Text("Previous") }
@@ -212,9 +275,20 @@ internal fun SmartScanPage(
                     TextButton(enabled = page < pages.lastIndex, onClick = { page++ }) { Text("Next") }
                 }
             }
+            val selectedMonth = runCatching { YearMonth.parse(startMonth) }.getOrNull()
+            val currentDates = selectedMonth?.let { rosterDays(it, cycle) }.orEmpty()
+            val first = runCatching { LocalDate.parse(firstDay) }.getOrNull() ?: currentDates.firstOrNull()
+            val last = runCatching { LocalDate.parse(lastDay) }.getOrNull() ?: currentDates.lastOrNull()
+            val count = if (first != null && last != null) ChronoUnit.DAYS.between(first, last) + 1 else 0
+            val dates = if (count in 1..35) List(count.toInt()) { requireNotNull(first).plusDays(it.toLong()) } else emptyList()
+            ToggleRow("Align one employee row", align) { value ->
+                align = value
+                if (value) cropMode = true
+            }
             Box(Modifier.fillMaxWidth().aspectRatio((bitmap.width.toFloat() / bitmap.height).coerceIn(0.65f, 2.3f))) {
                 Image(bitmap.asImageBitmap(), "Original roster page", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
                 val points by rememberUpdatedState(adjustment.corners)
+                val grid by rememberUpdatedState(if (align) dates.size else 0)
                 if (cropMode) Canvas(Modifier.fillMaxSize().pointerInput(page) {
                     var corner = 0
                     detectDragGestures(
@@ -230,11 +304,20 @@ internal fun SmartScanPage(
                             val next = points.toMutableList()
                             next[corner * 2] = (change.position.x / size.width).coerceIn(0f, 1f)
                             next[corner * 2 + 1] = (change.position.y / size.height).coerceIn(0f, 1f)
-                            adjustments[page] = (adjustments[page] ?: PageAdjustment()).copy(corners = next)
+                            adjustments[page] = (adjustments[page] ?: adjustment).copy(corners = next)
                         },
                     )
                 }) {
                     val vertices = (0..3).map { Offset(points[2 * it] * size.width, points[2 * it + 1] * size.height) }
+                    for (index in 1 until grid) {
+                        val fraction = index.toFloat() / grid
+                        val across = orientation == ScanOrientation.HORIZONTAL
+                        val from = if (across) vertices[0] + (vertices[1] - vertices[0]) * fraction
+                            else vertices[0] + (vertices[3] - vertices[0]) * fraction
+                        val to = if (across) vertices[3] + (vertices[2] - vertices[3]) * fraction
+                            else vertices[1] + (vertices[2] - vertices[1]) * fraction
+                        drawLine(Color.Yellow.copy(alpha = .72f), from, to, strokeWidth = 2f)
+                    }
                     vertices.indices.forEach { i ->
                         drawLine(Color.Yellow, vertices[i], vertices[(i + 1) % 4], strokeWidth = 4f)
                         drawCircle(Color.Yellow, radius = 12f, center = vertices[i])
@@ -252,6 +335,42 @@ internal fun SmartScanPage(
                 TextButton(onClick = { adjustments[page] = adjustment.copy(corners = fullPage) }) { Text("Reset corners") }
             }
             ToggleRow("Enhance contrast", adjustment.contrast) { adjustments[page] = adjustment.copy(contrast = it) }
+            if (align) {
+                Text("Place the four handles around the cells for one employee. Exclude the name and ID. Match the guides to the columns and confirm the dates. For a spread, align each half separately with its own dates and the same row label.")
+                Field(rowName, { rowName = it.take(60) }, "Local row label (optional)")
+                DateControl("First column date", first?.toString().orEmpty()) { firstDay = it }
+                DateControl("Last column date", last?.toString().orEmpty()) { lastDay = it }
+                if (dates.isEmpty()) Text("Choose up to 35 dates in order.")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(enabled = !busy && dates.isNotEmpty() && adjustment.corners != fullPage, onClick = {
+                        val currentPage = page
+                        val name = rowName.trim()
+                        val vertical = orientation == ScanOrientation.VERTICAL
+                        runAction(null, {}, {
+                            state = "Reading the aligned cells…"
+                            try {
+                                val crop = prepareRosterPage(bitmap, adjustment.rotation, adjustment.contrast, adjustment.corners)
+                                try { finishAligned(recognizeAlignedCells(crop, dates, vertical), name, currentPage) }
+                                finally { crop.recycle() }
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { state = "The row could not be read. Check the alignment or fill the confirmed dates manually." }
+                        })
+                    }) { Text("Read row offline") }
+                    TextButton(enabled = !busy && dates.isNotEmpty(), onClick = {
+                        finishAligned(dates.map { ScanCell(it, "", true) }, rowName.trim(), page)
+                    }) { Text("Fill dates manually") }
+                }
+                if (prefs.geminiEnabled) TextButton(
+                    enabled = !busy && dates.isNotEmpty() && adjustment.corners != fullPage && prefs.geminiModel.isNotBlank() && gemini.exists(),
+                    onClick = {
+                        runAction(null, {}, {
+                            cloudDates = dates
+                            cloudPreview = prepareRosterPage(bitmap, adjustment.rotation, false, adjustment.corners)
+                        })
+                    },
+                ) { Text("Preview crop for Gemini") }
+            }
+
         }
         if (pages.isNotEmpty() || tables.isNotEmpty()) {
             if (templates.isNotEmpty() && !busy) {
@@ -307,7 +426,13 @@ internal fun SmartScanPage(
                             output += withContext(Dispatchers.Default) { interpretRosterTables(sourceTables, chosenPeriod, layout) }
                         } else for ((index, original) in currentPages.withIndex()) {
                             state = "Processing page ${index + 1} of ${currentPages.size}…"
-                            val config = options[index] ?: PageAdjustment()
+                            val config = options[index] ?: PageAdjustment(contrast = prefs.scanContrast)
+                            val embedded = if (config.rotation == 0 && config.corners == fullPage)
+                                interpretRoster(textPages[index].orEmpty(), chosenPeriod, index, layout) else emptyList()
+                            if (embedded.isNotEmpty()) {
+                                output += embedded
+                                continue
+                            }
                             val prepared = prepareRosterPage(original, config.rotation, config.contrast, config.corners)
                             try {
                                 val tokens = recognizeRosterPage(prepared)
@@ -315,6 +440,7 @@ internal fun SmartScanPage(
                             } finally { prepared.recycle() }
                         }
                         employees = output
+                        if (output.isNotEmpty()) feedback()
                         state = if (output.isEmpty()) "No reliable grid detected. Check the date headers and orientation, or use manual entry." else "Reviewing employee rows"
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -329,7 +455,7 @@ internal fun SmartScanPage(
             employees.forEachIndexed { i, employee ->
                 val saved = suggestedRow == i
                 FilterChip(selected == i, onClick = {
-                    selected = i; page = employee.page; corrections.clear(); excluded.clear()
+                    selected = i; page = employee.page; corrections.clear(); excluded.clear(); replacements.clear()
                 }, label = {
                     val label = if (pages.isEmpty()) employee.label else "Page ${employee.page + 1} · ${employee.label}"
                     Text(if (saved) "$label · Saved row" else label)
@@ -337,34 +463,16 @@ internal fun SmartScanPage(
             }
         }
         if (row != null) {
-            Text("${row.label} · ${row.cells.first().day} to ${row.cells.last().day}")
-            row.cells.forEachIndexed { index, cell ->
-                val corrected = reviewCell(index, cell)
-                val edited = corrected.raw
-                val valid = resolveScanCell(corrected, shifts, categories)
-                ToneCard {
-                    Text(cell.day.toString(), style = MaterialTheme.typography.titleMedium)
-                    when {
-                        corrected.uncertain -> {
-                            Text("Low recognition confidence · excluded")
-                            TextButton(onClick = { corrections[index] = edited }) { Text("I checked this value") }
-                        }
-                        valid == null -> Text(if (edited.isBlank()) "Missing cell · excluded" else "Unrecognized code · excluded")
-                        valid.key in existing -> Text("Existing record · will be kept")
-                        valid.key in selection.conflicts -> Text("Duplicate date · exclude the competing result to import")
-                    }
-                    if (corrected.raw != cell.raw) Text("Original · ${cell.raw}")
-                    Field(edited, { corrections[index] = it.take(60) }, "Shift code")
-                    if (valid == null) {
-                        ExpressiveChoices(listOf("OFF", "PH") + categories.map { "LEAVE:${it.name}" }, edited,
-                            { corrections[index] = it })
-                    } else ToggleRow("Include this date", excluded[index] != true) { excluded[index] = !it }
-                }
-            }
-        }
-        if (row != null) {
-            Text("${available.size} ready · ${selection.existing} existing · ${selection.conflicts.size} duplicate keys · ${row.cells.size - accepted.size} excluded")
-            Button(enabled = available.isNotEmpty() && !busy, onClick = { confirmation = true }) { Text("Review import") }
+            SmartScanReview(
+                row, row.cells.mapIndexed { index, cell -> reviewCell(index, cell) }, parser, shifts, categories,
+                stored, accepted, excluded, replacements.filterValues { it }.keys, prefs.scanUnresolvedOnly, motion,
+                change = { index, code -> corrections[index] = code; feedback() },
+                exclude = { index, value -> excluded[index] = value },
+                replace = { key, value -> replacements[key] = value },
+            )
+            Text("${available.size} new · ${changes.size} changed · ${selection.existing - changes.size} kept · ${selection.conflicts.size} conflicts · ${row.cells.size - accepted.size} excluded")
+            Button(enabled = (available.isNotEmpty() || changes.isNotEmpty()) && !busy,
+                onClick = { confirmation = true }) { Text("Review import") }
             TextButton(enabled = !busy && templates.size < 12, onClick = {
                 templateName = ""
                 savingTemplate = true
@@ -386,7 +494,9 @@ internal fun SmartScanPage(
             val name = templateName.trim()
             TextButton(enabled = !busy && name.isNotEmpty() && templates.none { it.name.equals(name, true) }, onClick = {
                 val codes = approvedRosterCodes(row, corrections.filterKeys { excluded[it] != true }, shifts, categories)
-                val layout = RosterTemplate(name, orientation.name, cycle, row.label.take(200), row.page, codes)
+                val region = adjustments[row.page].takeIf { align }
+                val layout = RosterTemplate(name, orientation.name, cycle, row.label.take(200), row.page, codes,
+                    region?.corners.orEmpty(), region?.rotation ?: 0)
                 runAction("Layout saved", { savingTemplate = false }, { saveTemplates { it + layout } })
             }) { Text("Save layout") }
         },
@@ -405,14 +515,45 @@ internal fun SmartScanPage(
         },
         dismissButton = { TextButton(onClick = { removingTemplate = false }) { Text("Cancel") } },
     )
+    cloudPreview?.let { preview ->
+        AlertDialog(onDismissRequest = { if (!busy) cloudPreview = null },
+            title = { Text("Send only this cropped row to Gemini?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Image(preview.asImageBitmap(), "Exact crop sent to Google", Modifier.fillMaxWidth().heightIn(max = 180.dp),
+                        contentScale = ContentScale.Fit)
+                    Text("Google receives this image and the selected dates. Confirm that the crop contains only the selected duty cells and excludes names, IDs and patient information. Your Google project’s usage limits and charges apply.")
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    val name = rowName.trim()
+                    val imagePage = page
+                    val dates = cloudDates
+                    runAction(null, {}, {
+                        state = try {
+                            val cells = readGeminiRow(gemini.read(), prefs.geminiModel, preview, dates)
+                            finishAligned(cells, name, imagePage)
+                            "Review every Gemini result before import"
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (error: IllegalStateException) { error.message ?: "Cloud scanning is unavailable." }
+                        catch (_: Exception) { "Cloud scanning is unavailable. Use offline or manual review." }
+                        finally { cloudPreview = null }
+                    })
+                }) { Text(if (busy) "Reading…" else "Send this crop") }
+            },
+            dismissButton = { TextButton(enabled = !busy, onClick = { cloudPreview = null }) { Text("Cancel") } },
+        )
+    }
     if (confirmation) AlertDialog(
         onDismissRequest = { confirmation = false },
         title = { Text("Import reviewed duties?") },
-        text = { Text("Add ${available.size} reviewed records to Self-managed. Existing records and uncertain cells stay untouched.") },
+        text = { Text("Add ${available.size} reviewed records and replace ${changes.size} explicitly selected saved duties. Uncertain cells remain excluded.") },
         confirmButton = { TextButton(onClick = {
-            val import = available
+            val additions = available
+            val updates = changes
             runAction(null, { confirmation = false }, {
-                val written = merge(import)
+                val written = importReviewed(additions, updates)
                 clearReview()
                 state = "Imported $written records on this device"
             })

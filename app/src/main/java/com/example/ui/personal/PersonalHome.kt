@@ -17,7 +17,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import com.example.data.personal.PersonalReport
+import com.example.data.personal.monthlyReport
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import kotlin.math.sin
 import com.example.data.personal.RegionalHoliday
 import com.example.domain.personal.*
 import java.time.LocalDateTime
@@ -27,7 +34,7 @@ import kotlinx.coroutines.delay
 
 @Composable
 internal fun HomePage(
-    prefs: PersonalPreferences, data: List<PersonalRecord>, report: PersonalReport, hasDraft: Boolean,
+    prefs: PersonalPreferences, data: List<PersonalRecord>, hasDraft: Boolean,
     owner: String, regional: List<RegionalHoliday>, onDate: (String) -> Unit, onProfile: () -> Unit,
     onPaint: () -> Unit, onOvertime: () -> Unit, onLeave: () -> Unit, onImport: () -> Unit,
 ) {
@@ -58,9 +65,10 @@ internal fun HomePage(
     }
     val month = YearMonth.from(today).minusMonths(if (today.dayOfMonth < prefs.cycleDay) 1 else 0)
     val period = rosterDays(month, prefs.cycleDay)
+    val report = remember(data, period) { monthlyReport(data, period) }
     val periodDuties = duties.filter { it.date in period.first().toString()..period.last().toString() }
     val leaveDays = period.count { day -> leaves.any { it.includes(day.toString()) } }
-    Page(title = "NurseFlow") {
+    Page(title = "NurseFlow", expressive = prefs.motion, supporting = "Self-managed workspace") {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Self-managed · ${formattedDate(today)}", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
@@ -88,8 +96,9 @@ internal fun HomePage(
                     Text("${active.first.name}  ${active.first.start}–${active.first.end} · started yesterday")
                 }
                 val elapsed = ChronoUnit.MINUTES.between(active.second.start, now)
-                LinearProgressIndicator(progress = { (elapsed.toFloat() / active.second.minutes).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth())
+                val progress = (elapsed.toFloat() / active.second.minutes).coerceIn(0f, 1f)
+                if (prefs.waveProgress) WavyDutyProgress(progress)
+                else LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                 Text("${(active.second.minutes - elapsed).asHours()} remaining", style = MaterialTheme.typography.bodySmall)
             }
             Text(if (next == null) "Open the calendar to plan your next duty"
@@ -132,7 +141,7 @@ internal fun HomePage(
             }
             ToneCard(MaterialTheme.colorScheme.secondaryContainer, Modifier.weight(1f)) {
                 Text(report.overtime.asHours(), style = MaterialTheme.typography.headlineSmall)
-                Text("Personal overtime")
+                Text("Personal overtime · logged start dates")
             }
         }
         Text("${periodDuties.count { it.kind != DutyKind.OFF }} duties · $leaveDays leave days · ${periodDuties.count { it.kind == DutyKind.OFF }} off",
@@ -141,5 +150,28 @@ internal fun HomePage(
             Text(if (conflict.second.start < conflict.first.end) "Upcoming duties overlap" else "Short rest between duties")
             Text("Review duties around ${formattedDate(conflict.second.start.toLocalDate())}.")
         }
+    }
+}
+
+
+@Composable
+private fun WavyDutyProgress(progress: Float) {
+    val colors = MaterialTheme.colorScheme
+    Canvas(Modifier.fillMaxWidth().height(14.dp).semantics { progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f) }) {
+        val stroke = Stroke(3.dp.toPx(), cap = StrokeCap.Round)
+        val inset = stroke.width / 2
+        val trackWidth = (size.width - 2 * inset).coerceAtLeast(0f)
+        fun segment(fraction: Float): Path = Path().apply {
+            moveTo(inset, size.height / 2)
+            val width = trackWidth * fraction
+            val steps = (width / 2).toInt().coerceAtLeast(1)
+            for (i in 1..steps) {
+                val x = width * i / steps
+                val y = (sin(x.toDouble() / 4.dp.toPx()) * 2.6.dp.toPx()).toFloat()
+                lineTo(inset + x, size.height / 2 + y)
+            }
+        }
+        drawPath(segment(1f), colors.surfaceContainerHighest, style = stroke)
+        if (progress > 0f) drawPath(segment(progress), colors.primary, style = stroke)
     }
 }

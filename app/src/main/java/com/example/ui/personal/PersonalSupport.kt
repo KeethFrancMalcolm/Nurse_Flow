@@ -9,6 +9,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Message
@@ -158,9 +159,12 @@ internal fun HelpPage(owner: String, runAction: PersonalAction, close: () -> Uni
         ToneCard {
             Text("About NurseFlow ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleLarge)
             Text(DeveloperConfig.developerAttribution)
-            if (BuildConfig.DEBUG && DeveloperConfig.enableKofiSupport) TextButton(onClick = {
+            if (BuildConfig.DEBUG && DeveloperConfig.enableKofiSupport) ActionTile(
+                "Fuel the next shift", Icons.Rounded.LocalCafe, Modifier.fillMaxWidth(),
+                "Optional support for an independent nursing app",
+            ) {
                 recordResult(SupportIntentHelper.launchExternalHttpsUrl(context, DeveloperConfig.kofiUrl, "Developer support"))
-            }) { Text("Optional developer support") }
+            }
         }
     }
 }

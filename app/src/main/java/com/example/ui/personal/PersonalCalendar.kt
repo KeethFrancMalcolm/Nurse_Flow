@@ -16,6 +16,18 @@ import java.time.format.TextStyle
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
+import java.time.LocalTime
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,28 +59,69 @@ internal fun CalendarPage(
     period: List<LocalDate>, data: List<PersonalRecord>, selected: String, regional: List<RegionalHoliday>,
     onDate: (String) -> Unit, onStep: (Long) -> Unit, onPaint: () -> Unit,
     onEdit: (String, PersonalRecord?) -> Unit,
+    onScan: () -> Unit, feedback: () -> Unit, busy: Boolean, motion: Boolean,
+    applyTransfer: (DutyTransfer) -> Unit, undoTransfer: (() -> Unit)?,
 ) {
     val duties = data.filterIsInstance<Duty>()
     val leave = data.filterIsInstance<Leave>()
     val holidays = data.filterIsInstance<Holiday>()
     val report = monthlySummary(data, period)
+    val primary = duties.filter { it.slot.isEmpty() }.associateBy { it.date }
+    var transferOrigin by rememberSaveable { mutableStateOf<String?>(null) }
+    var transferTarget by rememberSaveable { mutableStateOf("") }
     Page(title = "Calendar") {
         PeriodHeader(period, onStep)
-        CalendarGrid(period, duties, leave, holidays, regional, setOf(selected), onDate)
+        CalendarGrid(period, duties, leave, holidays, regional, setOf(selected), onDate,
+            dragDuties = if (busy) emptyMap() else primary.filterValues { it.kind != DutyKind.OFF },
+            motion = motion, pickup = feedback, onDrop = { origin, target ->
+                transferOrigin = origin
+                transferTarget = target
+                feedback()
+            })
         Text(report, style = MaterialTheme.typography.titleMedium)
         Button(onPaint, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Rounded.Brush, null); Spacer(Modifier.width(8.dp)); Text(stringResource(R.string.personal_paint_duties))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onScan) { Text("Scan roster") }
+            if (undoTransfer != null) TextButton(onClick = undoTransfer, enabled = !busy) { Text("Undo last transfer") }
         }
         ToneCard {
             Text(formattedDate(LocalDate.parse(selected)), style = MaterialTheme.typography.titleLarge)
             val current = duties.filter { it.date == selected }
             if (current.isEmpty()) Text(stringResource(R.string.personal_unassigned))
             current.forEach { duty ->
-                ListItem(
-                    headlineContent = { Text(duty.label) },
-                    supportingContent = { Text(duty.shifts.joinToString(" · ") { "${it.start}–${it.end}" }.ifBlank { "Day off" }) },
-                    modifier = Modifier.clickable { onEdit("duty", duty) },
-                )
+                val colors = MaterialTheme.colorScheme
+                Surface(
+                    onClick = { onEdit("duty", duty) },
+                    shape = RoundedCornerShape(topStart = 21.dp, topEnd = 16.dp, bottomEnd = 21.dp, bottomStart = 16.dp),
+                    color = colors.surfaceContainerHigh, contentColor = colors.onSurface, modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        val icon = when (duty.shifts.firstOrNull()?.code) {
+                            "M" -> Icons.Rounded.LightMode
+                            "N" -> Icons.Rounded.DarkMode
+                            else -> Icons.Rounded.Schedule
+                        }
+                        IconTile(icon, colors.primaryContainer, 44)
+                        Column(Modifier.weight(1f)) {
+                            Text(duty.shifts.joinToString(" + ") { it.name }.ifBlank { "Day off" }, style = MaterialTheme.typography.titleSmall)
+                            if (duty.shifts.isNotEmpty()) {
+                                val timing = duty.shifts.joinToString(" · ") {
+                                    "${it.start}–${it.end}" + if (LocalTime.parse(it.end) < LocalTime.parse(it.start)) " next day" else ""
+                                }
+                                Text("${duty.label} · ${unionMinutes(duty.intervals()).asHours()}", style = MaterialTheme.typography.labelLarge)
+                                Text(timing, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        Icon(Icons.Rounded.Edit, "Edit duty")
+                    }
+                }
+                if (duty.slot.isEmpty() && duty.kind != DutyKind.OFF) TextButton(enabled = !busy, onClick = {
+                    transferOrigin = duty.date
+                    transferTarget = ""
+                }) { Text("Move, copy or swap duty") }
             }
             leave.filter { it.includes(selected) }.forEach {
                 TextButton(onClick = { onEdit("leave", it) }) { Text("${it.category} leave") }
@@ -83,6 +136,34 @@ internal fun CalendarPage(
             }
             TextButton(onClick = { onEdit("holiday", holiday) }) { Text(holiday?.name ?: "Mark public holiday") }
         }
+    }
+    val origin = transferOrigin?.let(primary::get)
+    if (origin != null) {
+        val targetIsValid = transferTarget.isNotBlank() && transferTarget != origin.date
+        val occupant = primary[transferTarget]
+        AlertDialog(onDismissRequest = { transferOrigin = null }, title = { Text("Transfer ${origin.label} duty") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("From ${origin.date}")
+                    DateControl("Destination date", transferTarget) { transferTarget = it }
+                    if (occupant != null && targetIsValid) Text("Saved duty · ${occupant.label}. Swap keeps both duties.")
+                    Text("Holiday markings stay with their dates.")
+                }
+            },
+            confirmButton = {
+                Row {
+                    val choices = if (occupant == null) listOf(DutyTransferAction.Move, DutyTransferAction.Copy) else listOf(DutyTransferAction.Swap)
+                    choices.forEach { action ->
+                        TextButton(enabled = targetIsValid && !busy, onClick = {
+                            val change = planDutyTransfer(origin, transferTarget, occupant, action)
+                            transferOrigin = null
+                            applyTransfer(change)
+                        }) { Text(action.name) }
+                    }
+                }
+            },
+            dismissButton = { TextButton(onClick = { transferOrigin = null }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -190,6 +271,8 @@ internal fun RosterCell(
 private fun CalendarGrid(
     period: List<LocalDate>, duties: List<Duty>, leaves: List<Leave>, holidays: List<Holiday>, regional: List<RegionalHoliday>,
     selected: Set<String>, onTap: (String) -> Unit, onStroke: ((Set<String>) -> Unit)? = null,
+    dragDuties: Map<String, Duty> = emptyMap(), motion: Boolean = true, pickup: () -> Unit = {},
+    onDrop: ((String, String) -> Unit)? = null,
 ) {
     val cells = List(period.first().dayOfWeek.value - 1) { null } + period
     val weeks = cells.chunked(7)
@@ -199,6 +282,12 @@ private fun CalendarGrid(
     val cellHeight = 54.dp
     val pxHeight = with(LocalDensity.current) { cellHeight.toPx() }
     val updatedStroke by rememberUpdatedState(onStroke)
+    val moved by rememberUpdatedState(onDrop)
+    val grab by rememberUpdatedState(pickup)
+    val available by rememberUpdatedState(dragDuties)
+    var source by remember { mutableStateOf<String?>(null) }
+    var hover by remember { mutableStateOf<String?>(null) }
+    var pointer by remember { mutableStateOf(Offset.Zero) }
     var brushPreview by remember { mutableStateOf(setOf<String>()) }
     Column {
         Row(Modifier.fillMaxWidth()) {
@@ -208,7 +297,36 @@ private fun CalendarGrid(
                 }
             }
         }
-        val drag = if (onStroke == null) Modifier else Modifier.pointerInput(cells, pxHeight) {
+        val drag = if (onStroke == null) {
+            if (onDrop == null) Modifier else Modifier.pointerInput(cells, pxHeight) {
+                fun dateAt(point: Offset): String? {
+                    if (point.x < 0 || point.x >= size.width || point.y < 0) return null
+                    val index = (point.y / pxHeight).toInt() * 7 + (point.x / size.width * 7).toInt()
+                    return cells.getOrNull(index)?.toString()
+                }
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val from = dateAt(down.position) ?: return@awaitEachGesture
+                    if (from !in available) return@awaitEachGesture
+                    val held = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                    held.consume()
+                    source = from
+                    pointer = held.position
+                    grab()
+                    try {
+                        val dropped = drag(held.id) { change ->
+                            change.consume()
+                            pointer = change.position
+                            hover = dateAt(pointer)?.takeUnless { it == from }
+                        }
+                        if (dropped) hover?.let { moved?.invoke(from, it) }
+                    } finally {
+                        source = null
+                        hover = null
+                    }
+                }
+            }
+        } else Modifier.pointerInput(cells, pxHeight) {
             val path = linkedSetOf<String>()
             var last: Offset? = null
             val capture: (Offset) -> Unit = capture@{ position ->
@@ -232,7 +350,8 @@ private fun CalendarGrid(
                 onDragCancel = { brushPreview = emptySet() },
             )
         }
-        Column(Modifier.fillMaxWidth().then(drag)) {
+        Box(Modifier.fillMaxWidth().then(drag)) {
+          Column {
             weeks.forEach { week ->
                 Row(Modifier.fillMaxWidth()) {
                     (0..6).forEach { index ->
@@ -242,12 +361,21 @@ private fun CalendarGrid(
                             val duty = dutiesByDate[date].orEmpty()
                             val leave = leaves.firstOrNull { it.includes(date) }
                             val names = holidaysByDate[date].orEmpty() + regionalByDate[day].orEmpty()
-                            RosterCell(day, duty, leave, names, date in selected || date in brushPreview,
-                                Modifier.weight(1f).height(cellHeight).padding(2.dp)) { onTap(date) }
+                            RosterCell(day, duty, leave, names, date in selected || date in brushPreview || date == hover,
+                                Modifier.weight(1f).height(cellHeight).padding(2.dp).alpha(if (date == source) .38f else 1f)) { onTap(date) }
                         }
                     }
                 }
             }
+        }
+          source?.let { date ->
+              val scale by animateFloatAsState(1.08f, if (motion) spring() else snap(), label = "Duty pickup")
+              Surface(Modifier.offset { IntOffset(pointer.x.roundToInt() - 35.dp.roundToPx(), pointer.y.roundToInt() - 24.dp.roundToPx()) }
+                  .graphicsLayer { scaleX = scale; scaleY = scale }, shape = RoundedCornerShape(16.dp),
+                  color = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary, shadowElevation = 6.dp) {
+                  Text(available[date]?.label ?: "", Modifier.padding(horizontal = 14.dp, vertical = 9.dp), fontWeight = FontWeight.Bold)
+              }
+          }
         }
     }
 }
@@ -274,7 +402,7 @@ internal fun PaintPage(
         "Erase" -> PaintChange(null, erase = true)
         "OFF" -> PaintChange(Duty(day, emptyList(), DutyKind.OFF))
         "Leave" -> PaintChange(null, Leave("paint:$day", day, day, category, false, ""))
-        else -> PaintChange(Duty(day, shifts.filter { it.code in codes }))
+        else -> PaintChange(Duty(day, requireNotNull(ShiftInterpreter(shifts).selected(shifts.map { it.code }.filter { it in codes }))))
     } }
 
     val applyStroke: (Set<String>) -> Unit = stroke@{ dates ->

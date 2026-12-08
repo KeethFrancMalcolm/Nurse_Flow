@@ -37,7 +37,7 @@ internal fun ProfilePage(
     setPhotoVersion: suspend (String) -> Unit, onEdit: () -> Unit, onSettings: () -> Unit,
     onDocuments: () -> Unit, onHelp: () -> Unit, onCloud: () -> Unit,
 ) {
-    Page(title = "Profile") {
+    Page(title = "Profile", expressive = prefs.motion, supporting = "Your workspace") {
         ToneCard(MaterialTheme.colorScheme.primaryContainer) {
             PersonalAvatar(owner, prefs.photoVersion, 68)
             ProfilePhotoActions(owner, prefs, runAction, setPhotoVersion)
@@ -80,9 +80,10 @@ private fun SettingTile(title: String, subtitle: String, icon: ImageVector, colo
 @Composable
 internal fun SettingsPage(
     prefs: PersonalPreferences, data: List<PersonalRecord>, close: () -> Unit,
-    update: ((PersonalPreferences) -> PersonalPreferences) -> Unit,
+    update: ((PersonalPreferences) -> PersonalPreferences) -> Unit, runAction: PersonalAction,
+    persist: suspend ((PersonalPreferences) -> PersonalPreferences) -> Unit,
     onEdit: (String, PersonalRecord?) -> Unit,
-    openScanner: () -> Unit, openDocuments: () -> Unit, openWorkspace: () -> Unit, openHelp: () -> Unit,
+    openDocuments: () -> Unit, openWorkspace: () -> Unit, openHelp: () -> Unit,
     holidayCalendar: HolidayCalendar, holidayNotice: String, busy: Boolean, onRefreshHolidays: (Int) -> Unit,
 ) {
     var section by rememberSaveable { mutableStateOf("") }
@@ -98,7 +99,7 @@ internal fun SettingsPage(
     val feedback = LocalHapticFeedback.current
     BackHandler(enabled = section.isNotEmpty()) { section = "" }
     if (section.isEmpty()) {
-        Page(title = "Settings", back = close) {
+        Page(title = "Settings", back = close, expressive = prefs.motion, supporting = "Make NurseFlow yours") {
             var search by rememberSaveable { mutableStateOf("") }
             Field(search, { search = it }, "Find a setting")
             val entries = listOf(
@@ -115,14 +116,33 @@ internal fun SettingsPage(
                 Triple("Help and support", "FAQs and contact", Icons.Rounded.HelpOutline),
                 Triple("About", "NurseFlow ${BuildConfig.VERSION_NAME}", Icons.Rounded.Info),
             )
-            for ((title, summary, icon) in entries.filter { "${it.first} ${it.second}".contains(search.trim(), true) }) {
-                ActionTile(title, icon, Modifier.fillMaxWidth(), summary, motion = prefs.motion) {
-                    when (title) {
-                        "Smart scanner" -> openScanner()
-                        "Data and backup" -> openDocuments()
-                        "Workspace and teams" -> openWorkspace()
-                        "Help and support", "About" -> openHelp()
-                        else -> section = title
+            val shown = entries.filter { "${it.first} ${it.second}".contains(search.trim(), true) }
+            val colors = MaterialTheme.colorScheme
+            shown.chunked(4).forEach { group ->
+                Surface(Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                    color = colors.surfaceContainerLow, contentColor = colors.onSurface) {
+                    Column {
+                        group.forEachIndexed { index, (title, summary, icon) ->
+                            if (index > 0) HorizontalDivider(Modifier.padding(start = 66.dp, end = 12.dp), color = colors.outlineVariant)
+                            Surface(onClick = {
+                                when (title) {
+                                    "Data and backup" -> openDocuments()
+                                    "Workspace and teams" -> openWorkspace()
+                                    "Help and support", "About" -> openHelp()
+                                    else -> { section = settingsDestination(title); if (prefs.haptics != "Off") feedback.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                                }
+                            }, color = colors.surfaceContainerLow, contentColor = colors.onSurface) {
+                                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                    IconTile(icon, if (index % 2 == 0) colors.secondaryContainer else colors.tertiaryContainer, 41)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(title, style = MaterialTheme.typography.titleSmall)
+                                        Text(summary, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                    }
+                                    Icon(Icons.Rounded.ChevronRight, null, tint = colors.onSurfaceVariant)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -130,15 +150,21 @@ internal fun SettingsPage(
         return
     }
     key(section) {
-    Page(title = section, back = { section = "" }) {
+    Page(title = section, back = { section = "" }, expressive = prefs.motion) {
         when (section) {
+            SMARTSCAN_SETTINGS -> SmartScanSettings(prefs, data, update, runAction, persist)
             "Appearance" -> ToneCard(MaterialTheme.colorScheme.surfaceContainerHigh) {
                 AppearanceChoices(prefs.theme, { choice -> update { it.copy(theme = choice) } }, prefs.motion)
                 if (supportsDynamic) ToggleRow("Material You colors", prefs.dynamic) { enabled -> update { it.copy(dynamic = enabled) } }
                 else Text("Signature colors are used on this Android version.")
+                ToggleRow("Wavy duty progress", prefs.waveProgress) { enabled -> update { it.copy(waveProgress = enabled) } }
             }
             "Motion and haptics" -> ToneCard(MaterialTheme.colorScheme.surfaceContainerHigh) {
-                ToggleRow("Smooth motion", prefs.motion) { enabled -> update { it.copy(motion = enabled) } }
+                Text("Motion")
+                ExpressiveChoices(listOf("Reduced", "Standard", "Expressive"),
+                    prefs.motionLevel.ifBlank { if (prefs.motion) "Standard" else "Reduced" }, { choice ->
+                        update { it.copy(motion = choice != "Reduced", motionLevel = choice) }
+                    }, motion = prefs.motion)
                 Text("Haptic feedback", style = MaterialTheme.typography.titleMedium)
                 ExpressiveChoices(listOf("Off", "Subtle", "Expressive"), prefs.haptics,
                     { choice -> update { it.copy(haptics = choice) } }, motion = prefs.motion)

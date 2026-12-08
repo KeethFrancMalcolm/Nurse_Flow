@@ -30,7 +30,7 @@ Overtime records date, department, start/end, duration and optional notes. Allow
 
 ## SmartScan 2.0
 
-Primary recognition is free to operate offline. Evaluate bundled ML Kit, native Kotlin interpretation, direct CSV/XLSX parsing including multi-sheet input, multi-page PDFs and camera/gallery import. Provide crop, rotation, perspective and contrast correction, grid and cell detection. Evaluate OpenCV or alternate OCR only if benchmarks justify it. Cover printed and feasible handwritten rosters, horizontal and vertical layouts, multiple employees with row selection, custom abbreviations, combined codes, cross-month dates, missing/ambiguous cells, review, corrections and duplicates. Keep reusable private local templates with confirmed layouts, employee identifiers, rows and mappings. Template reuse stores user choices. Never invent or silently import uncertain duties. Provide manual fallback at every failure. Benchmark printed and handwritten samples separately with anonymized representative inputs and disclose measured limitations. Optional cloud assistance requires consent, secure configuration and cost limits. No client private AI keys or patient-identifiable inputs.
+Primary recognition is free to operate offline. Evaluate bundled ML Kit, native Kotlin interpretation, direct CSV/XLSX parsing including multi-sheet input, multi-page PDFs and camera/gallery import. Provide crop, rotation, perspective and contrast correction, grid and cell detection. Evaluate OpenCV or alternate OCR only if benchmarks justify it. Cover printed and feasible handwritten rosters, horizontal and vertical layouts, multiple employees with row selection, custom abbreviations, combined codes, cross-month dates, missing/ambiguous cells, review, corrections and duplicates. Keep reusable private local templates with confirmed layouts, employee identifiers, rows and mappings. Template reuse stores user choices. Never invent or silently import uncertain duties. Provide manual fallback at every failure. Benchmark printed and handwritten samples separately with anonymized representative inputs and disclose measured limitations. Optional cloud assistance requires consent, secure configuration and cost limits. Keep developer-owned keys off the client. Protect optional user-supplied keys with Android Keystore and exclude patient-identifiable inputs.
 
 ## Design and navigation
 
@@ -39,6 +39,14 @@ See docs/design/design-system.md. Self-managed destinations are Home, Calendar, 
 Home prioritizes today's and next duty, roster period, monthly hours, overtime, pending actions and quick access to Scan Roster, Paint Duties and Log Overtime. Distinguish active, upcoming and historical conflicts and keep old warnings off the dashboard.
 
 Profile includes avatar, name, designation, optional professional details, workspace switcher, edit profile, settings, reports/exports, backup/restore, help, about and sign-out where applicable. Settings group Calendar and duties, Look and feel, Notifications and reminders, Smart scanner, Data and backup, Account and privacy, Workspace and teams, Help and support. Use hierarchy and useful shortcuts, add search when justified, and remove duplicate or inactive controls.
+
+## Part 3B acceptance
+
+Attribute personal overtime to its logged start date and keep the full entered interval. Home, Records and exports share the same roster-period inclusion rule. Scheduled minutes still use the union of working intervals in the selected period.
+
+Use one Self-managed shift interpreter for offline and Gemini review, delimited, PDF and spreadsheet imports, and editor selection. Preserve the selected components with their historical times. Recognize compound aliases, require confirmed mappings for ambiguous codes, and keep holiday markings independent. Visual row alignment and direct date correction must remain available when a photographed grid cannot be read. Require review for uncertain cells and explicit approval for replacing existing duties. Gemini is optional and requires a user-supplied protected key, a currently listed model, a preview of the selected crop, and per-request consent.
+
+Offer atomic personal duty move, copy and swap with undo and an accessible date picker. Preserve official assignments and their approval workflow. Refine the existing destinations with scroll-linked titles, a sliding tab indicator, connected settings rows, and contrast-aware motion. Physical tests remain the acceptance point for the interactions and handwriting benchmark. Keep emulator smoke outside development publication.
 
 ## Delivery strategy
 

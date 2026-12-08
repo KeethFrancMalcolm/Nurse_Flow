@@ -153,7 +153,8 @@ class RosterAiScannerService(
     suspend fun loadDocumentForPreview(
         contentResolver: ContentResolver,
         uri: Uri,
-        onStageChange: (ScannerStage) -> Unit = {}
+        imageMaxDimension: Int = 2048,
+        onStageChange: (ScannerStage) -> Unit = {},
     ): LoadedRosterDocument = withContext(Dispatchers.IO) {
         onStageChange(ScannerStage.PREPARING_DOCUMENT)
         val fileName = queryDisplayName(contentResolver, uri) ?: uri.lastPathSegment ?: "roster_document"
@@ -165,7 +166,7 @@ class RosterAiScannerService(
             }
             mimeType.startsWith("image/") ||
                 fileName.substringAfterLast('.').lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic", "heif") -> {
-                val bmp = decodeScaledBitmap(contentResolver, uri, maxDim = 2048)
+                val bmp = decodeScaledBitmap(contentResolver, uri, maxDim = imageMaxDimension)
                     ?: throw IllegalStateException("Could not decode the selected image.")
                 LoadedRosterDocument(fileName, mimeType, listOf(bmp), null)
             }

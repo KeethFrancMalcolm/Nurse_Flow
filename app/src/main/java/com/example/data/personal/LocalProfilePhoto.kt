@@ -12,12 +12,12 @@ import kotlinx.coroutines.withContext
 internal fun photoFile(context: Context, owner: String) =
     File(context.noBackupFilesDir, "personal-photo-$owner.jpg")
 
-internal suspend fun readPhoto(context: Context, uri: Uri): Bitmap = withContext(Dispatchers.IO) {
+internal suspend fun readPhoto(context: Context, uri: Uri, maxDimension: Int = 2048): Bitmap = withContext(Dispatchers.IO) {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     requireNotNull(context.contentResolver.openInputStream(uri)).use { BitmapFactory.decodeStream(it, null, bounds) }
     require(bounds.outWidth > 0 && bounds.outHeight > 0)
     var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxDimension) sample *= 2
     val options = BitmapFactory.Options().apply { inSampleSize = sample }
     requireNotNull(context.contentResolver.openInputStream(uri)).use {
         requireNotNull(BitmapFactory.decodeStream(it, null, options))

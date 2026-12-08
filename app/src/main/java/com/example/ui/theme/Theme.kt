@@ -1,6 +1,11 @@
 package com.example.ui.theme
 
 import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.key
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -82,11 +87,11 @@ val NurseFlowShapes = Shapes(
 internal val LocalDarkAppearance = staticCompositionLocalOf { false }
 
 @Composable
-internal fun PersonalAppearanceTheme(mode: String?, dynamic: Boolean, content: @Composable () -> Unit) {
+internal fun PersonalAppearanceTheme(mode: String?, dynamic: Boolean, animatePalette: Boolean = false, content: @Composable () -> Unit) {
     val effective = resolveAppearance(
         AppearanceMode.fromLabel(mode), isSystemInDarkTheme(), dynamic, Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
     )
-    NurseFlowTheme(effective.dark, effective.dynamic, effective.amoled, content)
+    NurseFlowTheme(effective.dark, effective.dynamic, effective.amoled, animatePalette, content)
 }
 
 @Composable
@@ -94,6 +99,7 @@ fun NurseFlowTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
     amoled: Boolean = false,
+    animatePalette: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -111,6 +117,17 @@ fun NurseFlowTheme(
     ) else base
     val window = (context as? Activity)?.window
     val dark = darkTheme || amoled
+    val display = if (animatePalette) key(dark, amoled) {
+        val accent by animateColorAsState(scheme.primary, tween(230), label = "NurseFlow accent")
+        val container by animateColorAsState(scheme.primaryContainer, tween(230), label = "NurseFlow accent surface")
+        fun contrasted(candidate: Color, text: Color, target: Color): Color {
+            val a = candidate.luminance()
+            val b = text.luminance()
+            return if ((maxOf(a, b) + .05f) / (minOf(a, b) + .05f) >= 4.5f) candidate else target
+        }
+        scheme.copy(primary = contrasted(accent, scheme.onPrimary, scheme.primary),
+            primaryContainer = contrasted(container, scheme.onPrimaryContainer, scheme.primaryContainer))
+    } else scheme
     SideEffect {
         if (window != null) WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = !dark
@@ -118,6 +135,6 @@ fun NurseFlowTheme(
         }
     }
     CompositionLocalProvider(LocalDarkAppearance provides dark) {
-        MaterialTheme(colorScheme = scheme, typography = NurseFlowTypography, shapes = NurseFlowShapes, content = content)
+        MaterialTheme(colorScheme = display, typography = NurseFlowTypography, shapes = NurseFlowShapes, content = content)
     }
 }

@@ -104,7 +104,7 @@ private fun RecordRow(title: String, details: String, open: () -> Unit) {
 @Composable
 internal fun DocumentsPage(
     owner: String, records: List<PersonalRecord>, report: PersonalReport, close: () -> Unit,
-    runAction: PersonalAction, merge: suspend (List<PersonalRecord>) -> Int, openCalendar: () -> Unit,
+    runAction: PersonalAction, merge: suspend (List<PersonalRecord>) -> Int, aliases: Map<String, String>, openCalendar: () -> Unit,
 ) {
     val resolver = LocalContext.current.contentResolver
     var preview by remember { mutableStateOf<ImportPreview?>(null) }
@@ -164,7 +164,7 @@ internal fun DocumentsPage(
             val reference = mime.startsWith("image/") || mime == "application/pdf" || name.endsWith(".pdf", ignoreCase = true)
             if (!workbook && !reference) {
                 preview = withContext(Dispatchers.IO) {
-                    readRosterCsv(requireNotNull(resolver.openInputStream(uri)).readPersonalDocument(), records.shiftDefinitions())
+                    readRosterCsv(requireNotNull(resolver.openInputStream(uri)).readPersonalDocument(), records.shiftDefinitions(), records.leaveCategories(), aliases)
                 }
                 return@runAction
             }

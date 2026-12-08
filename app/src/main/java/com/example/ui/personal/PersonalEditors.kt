@@ -70,9 +70,8 @@ internal fun RecordEditor(
         "category" -> LeaveCategory(category?.name ?: name.trim(), balance.trim().takeUnless(String::isEmpty)?.toInt())
         else -> {
             val kind = DutyKind.valueOf(dutyKind)
-            val snapshots = if (kind == DutyKind.OFF) emptyList() else chosen.map { selected ->
-                duty?.shifts?.firstOrNull { it.code == selected } ?: shifts.first { it.code == selected }
-            }
+            val definitions = (shifts + duty?.shifts.orEmpty()).associateBy { it.code }.values.toList()
+            val snapshots = if (kind == DutyKind.OFF) emptyList() else requireNotNull(ShiftInterpreter(definitions).selected(chosen))
             Duty(duty?.date ?: date.trim(), snapshots, kind, note.trim(),
                 actual.trim().takeUnless(String::isEmpty)?.toLong(), duty?.history.orEmpty(),
                 if (kind == DutyKind.ADDITIONAL) duty?.slot?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString() else "",

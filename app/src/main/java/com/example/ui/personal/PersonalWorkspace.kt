@@ -3,7 +3,16 @@ package com.example.ui.personal
 import androidx.compose.ui.res.stringResource
 import com.example.R
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -124,12 +133,17 @@ internal fun SelfManagedWorkspace(
                 action()
                 onSuccess()
                 if (success != null) {
-                    if (prefs?.haptics != "Off") haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    when (prefs?.haptics) {
+                        "Expressive" -> haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        "Subtle" -> haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
                     scope.launch { snackbar.showSnackbar(success) }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
+                if (prefs?.haptics == "Expressive") haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                else if (prefs?.haptics == "Subtle") haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 scope.launch { snackbar.showSnackbar("Could not complete the action. Check your input and try again.") }
             } finally {
                 busy = false
@@ -144,7 +158,7 @@ internal fun SelfManagedWorkspace(
     val requestCloud = {
         if (prefs?.connectedNoticeAccepted == true) onOpenCloud() else connectedWarning = true
     }
-    PersonalAppearanceTheme(appearance, prefs?.dynamic ?: initialDynamic) {
+    PersonalAppearanceTheme(appearance, prefs?.dynamic ?: initialDynamic, animatePalette = prefs?.motion == true) {
         if (connectedWarning) ConnectedNotice(
             onStay = { connectedWarning = false },
             onContinue = {
@@ -250,7 +264,7 @@ private fun WorkspaceContent(
     val regional = holidayCalendar.entries
     val stableData = data.filterNot { it is PaintDraft }
     val report = monthlyReport(stableData, period)
-    val homeReport = monthlyReport(stableData, rosterDays(initialPeriod, prefs.cycleDay))
+    var lastTransfer by remember { mutableStateOf<DutyTransfer?>(null) }
     val haptic = LocalHapticFeedback.current
     val saveable = rememberSaveableStateHolder()
 
@@ -285,9 +299,9 @@ private fun WorkspaceContent(
                     save = { runAction("Roster saved on this device", { panel = "" }, { repository.commitDraft() }) },
                 )
                 "settings" -> SettingsPage(
-                    prefs, stableData, { panel = "" }, updateSettings,
+                    prefs, stableData, { panel = "" }, updateSettings, runAction, persistSettings,
                     onEdit = { kind, record -> edit(kind, record) },
-                    openScanner = { panel = "scan" }, openDocuments = { panel = "documents" },
+                    openDocuments = { panel = "documents" },
                     openWorkspace = onOpenCloud, openHelp = { panel = "help" },
                     holidayCalendar = holidayCalendar, holidayNotice = holidayNotice, busy = busy,
                     onRefreshHolidays = { year ->
@@ -306,18 +320,18 @@ private fun WorkspaceContent(
                 )
                 "documents" -> DocumentsPage(
                     owner, stableData, report, { panel = "" }, runAction,
-                    merge = repository::merge, openCalendar = { switch(Destination.CALENDAR) },
+                    merge = repository::merge, aliases = prefs.scanAliases, openCalendar = { switch(Destination.CALENDAR) },
                 )
                 "scan" -> SmartScanPage(
-                    stableData, busy, prefs.rosterTemplates, prefs.cycleDay, prefs.motion,
-                    { panel = "" }, { panel = "documents" }, runAction, repository::merge,
+                    stableData, busy, prefs,
+                    { panel = "" }, { panel = "documents" }, runAction, ::feedback, repository::importReviewed,
                     saveTemplates = { transform -> persistSettings { it.copy(rosterTemplates = transform(it.rosterTemplates)) } },
                 )
                 "help" -> HelpPage(owner, runAction) { panel = "" }
                 else -> saveable.SaveableStateProvider(destination) {
                     when (Destination.valueOf(destination)) {
                         Destination.HOME -> HomePage(
-                            prefs, stableData, homeReport, data.any { it is PaintDraft && it.edits.isNotEmpty() },
+                            prefs, stableData, data.any { it is PaintDraft && it.edits.isNotEmpty() },
                             onPaint = { panel = "paint" }, onOvertime = { selectedDate = today.toString(); edit("overtime") },
                             onLeave = { selectedDate = today.toString(); edit("leave") },
                             owner = owner, regional = regional, onProfile = { switch(Destination.PROFILE) },
@@ -337,14 +351,23 @@ private fun WorkspaceContent(
                                 month = next.toString()
                                 selectedDate = next.atDay(prefs.cycleDay).toString()
                             },
-                            onPaint = { panel = "paint" }, onEdit = ::edit,
+                            onPaint = { panel = "paint" }, onEdit = ::edit, busy = busy, motion = prefs.motion,
+                            onScan = { feedback(); panel = "scan" }, feedback = ::feedback,
+                            applyTransfer = { transfer ->
+                                runAction("Duty transfer saved", { lastTransfer = transfer }) { repository.transfer(transfer) }
+                            },
+                            undoTransfer = lastTransfer?.let { transfer ->
+                                { runAction("Transfer undone", { lastTransfer = null }) {
+                                    repository.transfer(DutyTransfer(transfer.after, transfer.before))
+                                } }
+                            },
                         )
                         Destination.RECORDS -> RecordsPage(
                             data = stableData, period = period, report = report,
                             onStep = { month = YearMonth.parse(month).plusMonths(it).toString() },
                             onExport = { panel = "documents" },
                             onEdit = { kind, record ->
-                                selectedDate = today.toString()
+                                selectedDate = (today.takeIf { it in period } ?: period.first()).toString()
                                 edit(kind, record)
                             },
                         )
@@ -359,7 +382,7 @@ private fun WorkspaceContent(
                 }
             }
         }
-        if (panel.isEmpty()) NavigationPill(destination, prefs.motion, ::switch)
+        if (panel.isEmpty()) NavigationPill(destination, prefs.motion, prefs.motionLevel == "Expressive", ::switch)
     }
 
     if (editor.isNotEmpty()) {
@@ -391,31 +414,39 @@ private fun WorkspaceContent(
 }
 
 @Composable
-private fun NavigationPill(current: String, motion: Boolean, onSelect: (Destination) -> Unit) {
+private fun NavigationPill(current: String, motion: Boolean, expressive: Boolean, onSelect: (Destination) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(
         Modifier.padding(horizontal = 14.dp, vertical = 8.dp).widthIn(max = 530.dp),
         shape = CircleShape, color = colors.surfaceContainerHigh, tonalElevation = 2.dp,
     ) {
-        Row(Modifier.fillMaxWidth().padding(5.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Destination.entries.forEach { item ->
-                val selected = current == item.name
-                val background by animateColorAsState(
-                    if (selected) colors.primaryContainer else colors.surfaceContainerHigh,
-                    if (motion) spring() else snap(), label = "Selected destination color",
-                )
-                val corner by animateDpAsState(if (selected) 30.dp else 18.dp, if (motion) spring() else snap(), label = "Selected destination shape")
-                Surface(
-                    Modifier.weight(1f), shape = RoundedCornerShape(corner), color = background,
-                    contentColor = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
-                ) {
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(5.dp)) {
+            val width = maxWidth / Destination.entries.size
+            val index = Destination.entries.indexOfFirst { it.name == current }.coerceAtLeast(0)
+            val position by animateDpAsState(width * index, if (motion) spring(
+                dampingRatio = if (expressive) .68f else .88f, stiffness = 440f,
+            ) else snap(), label = "Sliding selected tab")
+            Box(Modifier.matchParentSize()) {
+                Surface(Modifier.offset(x = position).width(width).fillMaxHeight().padding(horizontal = 2.dp),
+                    color = colors.primaryContainer, shape = RoundedCornerShape(26.dp)) {}
+            }
+            Row(Modifier.fillMaxWidth().selectableGroup()) {
+                Destination.entries.forEach { item ->
+                    val selected = current == item.name
+                    val interaction = remember { MutableInteractionSource() }
+                    val pressed by interaction.collectIsPressedAsState()
+                    val scale by animateFloatAsState(if (pressed && motion) .91f else if (selected && expressive) 1.06f else 1f,
+                        if (motion) spring() else snap(), label = "Tab icon response")
+                    val foreground = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant
                     Column(
-                        Modifier.selectable(selected, role = Role.Tab, onClick = { onSelect(item) }).padding(vertical = 7.dp),
+                        Modifier.weight(1f).selectable(selected, role = Role.Tab, interactionSource = interaction, indication = ripple(),
+                            onClick = { onSelect(item) }).padding(vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Icon(item.icon, contentDescription = null, modifier = Modifier.size(20.dp))
-                        Text(item.title, style = MaterialTheme.typography.bodySmall, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                        Icon(item.icon, null, Modifier.size(21.dp).graphicsLayer { scaleX = scale; scaleY = scale }, tint = foreground)
+                        Text(item.title, color = foreground, style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
                     }
                 }
             }
@@ -423,20 +454,58 @@ private fun NavigationPill(current: String, motion: Boolean, onSelect: (Destinat
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun Page(
     modifier: Modifier = Modifier, title: String, back: (() -> Unit)? = null,
+    expressive: Boolean = false, supporting: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (back != null) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-            Text(title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold)
+    val scroll = rememberScrollState()
+    if (!expressive) {
+        Column(modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (back != null) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+                Text(title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold)
+            }
+            content()
         }
-        content()
+        return
+    }
+    val behavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
+    val colors = MaterialTheme.colorScheme
+    Column(modifier.fillMaxSize().nestedScroll(behavior.nestedScrollConnection)) {
+        LargeTopAppBar(
+            title = {
+                val amount = (1f - behavior.state.collapsedFraction).coerceIn(0f, 1f)
+                Column {
+                    Text(title, maxLines = 1)
+                    if (supporting != null && amount > .55f) Text(supporting,
+                        Modifier.graphicsLayer { alpha = ((amount - .55f) / .45f).coerceIn(0f, 1f) },
+                        style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                }
+            },
+            navigationIcon = { if (back != null) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.surface, scrolledContainerColor = colors.surfaceContainer),
+            scrollBehavior = behavior,
+            windowInsets = WindowInsets(0, 0, 0, 0),
+            actions = {
+                Canvas(Modifier.size(55.dp, 28.dp).padding(end = 12.dp)) {
+                    val amount = (1f - behavior.state.collapsedFraction).coerceIn(0f, 1f)
+                    if (amount > 0f) {
+                        val line = Path().apply {
+                            moveTo(0f, size.height * .65f)
+                            quadraticTo(size.width * .23f, size.height * .10f, size.width * .46f, size.height * .54f)
+                            quadraticTo(size.width * .72f, size.height * .94f, size.width, size.height * .30f)
+                        }
+                        drawPath(line, colors.primary.copy(alpha = .46f * amount), style = Stroke(2.dp.toPx()))
+                    }
+                }
+            },
+        )
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
     }
 }
 

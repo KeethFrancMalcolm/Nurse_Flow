@@ -13,6 +13,8 @@ internal data class RosterTemplate(
     val employee: String,
     val originalPage: Int,
     val codes: Map<String, String>,
+    val rowCorners: List<Float> = emptyList(),
+    val rotation: Int = 0,
 ) {
     fun suggestRow(rows: List<ScanEmployee>): Int? {
         val matches = rows.indices.filter { rows[it].label.equals(employee, ignoreCase = true) }

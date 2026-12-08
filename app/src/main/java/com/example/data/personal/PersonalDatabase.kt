@@ -14,6 +14,7 @@ import androidx.room.Upsert
 import androidx.room.withTransaction
 import com.example.domain.personal.Duty
 import com.example.domain.personal.DutyRevision
+import com.example.domain.personal.DutyKind
 import com.example.domain.personal.DutyTransfer
 import com.example.domain.personal.PaintDraft
 import com.example.domain.personal.PersonalPreferences
@@ -137,7 +138,8 @@ internal class RoomPersonalRepository(
                 check(previous.date !in painting && dao.find(owner, previous.key)?.record() == previous) {
                     "A duty changed or has a painter draft. Review the import again."
                 }
-                write(replacement.copy(sourceId = previous.sourceId))
+                write(previous.copy(shifts = replacement.shifts,
+                    kind = if (replacement.kind == DutyKind.OFF || previous.kind == DutyKind.OFF) replacement.kind else previous.kind))
             }
             replacements.size + merge(additions.filterNot { it is Duty && it.date in painting })
         }
