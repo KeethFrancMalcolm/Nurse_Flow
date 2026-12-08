@@ -1,5 +1,30 @@
 # Development status
 
+## Part 3B development APK
+
+NurseFlow 2.1.2, version code 5, is ready for physical-device review on `chatgpt/nurseflow-overhaul`. The APK was built from `22392087e513883bcbf4e0d7fb592c02a7659923`. This entry records the build and does not change its app sources. Package `com.aistudio.nurseflow.vrktqm`, minSdk 24 and targetSdk 36. The Room schema and original signing certificate are retained.
+
+- Home, Records and reports now count the full duration of each overtime entry in the roster period containing its logged date. The regression reproduces the eight-to-six mismatch with an 18:00–02:00 entry on the last day of the period. The old report calculation counted only the six hours before midnight and merged overlapping overtime entries.
+- Self-managed editors and scanner formats use shared shift interpretation. EN, E/N and E+N produce Evening and Night. FD+N preserves all three components and their recorded intervals. Ambiguous leave and time codes require a confirmed mapping.
+- SmartScan Settings manages defaults, layouts, aliases and optional Gemini credentials. SmartScan can review a compact grid, confirm dates and manually align one employee row across adjacent pages. Uncertain cells require confirmation and existing duties require explicit replacement. Gemini requires per-request review of the selected crop before transmission. Native PDF text extraction is available on Android 15 and later for PDFs with usable text. Earlier Android versions and scanned PDFs use raster recognition. Crossed-out or corrected handwriting still requires manual review.
+- Calendar move, copy and swap update atomically and offer undo. Historical shift times and source metadata survive a transfer, and holiday markers remain on their dates. The existing Work-managed authorization path is retained.
+- Self-managed motion uses scroll-linked headers, a sliding tab indicator, grouped settings and contrast-checked palette transitions. The app derives optional Home duty progress from recorded shift times.
+
+### Validation and artifacts
+
+- Debug assembly passed. Android unit and Robolectric tests passed 54/54. New coverage checks the overtime boundary, aliases and unknown codes, dated duty transfers and undo, scanner settings routing, uncertain AI results, and explicit replacement of an existing record. Local Firestore rules tests passed 17/17. Android lint passed with 0 errors and 70 warnings.
+- APK SHA-256 `f9f9b557907e55268cdd681c09bf97c0baf72dfa21ecd8698f9dec9a27de5ea0`. Archive integrity and APK signature verified. SHA-256 certificate fingerprint `761604d1b41e32b7eedd202e29d9f29d6c91500d2309a2825a7b92ccb869934a` matches the 2.1.1 workspace APK. [Download APK](/workspace/shared/downloads/NurseFlow-v2.1.2-dev.apk) and [checksum](/workspace/shared/downloads/NurseFlow-v2.1.2-dev.sha256).
+- Delivered through the workspace. The previously recorded GitHub pre-release blocker is the missing `DEV_DEBUG_KEYSTORE_BASE64` Actions secret. This checkpoint uses the missing-Firebase diagnostic configuration for connected entry.
+
+### Physical-device review
+
+1. Install over 2.1.1 and check that existing duties, overtime, holidays and settings are present. Launch again in airplane mode.
+2. Record overtime from 18:00 to 02:00 on the last date of a roster period. Check that Home, Records and the report include eight hours in that period.
+3. Import a synthetic or anonymized roster with EN, FD+N, missing cells and a custom alias. Align the selected row, verify dates across the month boundary and confirm only the intended dates. Try changing a populated date and verify the replacement choice.
+4. Try move, copy, swap and undo, including a public-holiday date. Check long-press handling, scrolling, theme switching with Material You, reduced-motion navigation and haptic feedback.
+
+No Android emulator or device run was performed. Actual update installation, gestures, animation, haptics, the Android PDF/OCR path and live Gemini remain pending. The recording and screenshots were reviewed, but this checkpoint had no standalone roster image, paired PDF or confirmed reference cells for a measured accuracy comparison. Structured PDF, printed, handwritten and AI-assisted accuracy are therefore unmeasured. Production Firebase changes and a main merge remain outside this checkpoint.
+
 ## Part 3A delivery finalized
 
 [Download the existing signed NurseFlow 2.1.1 development APK](/workspace/shared/downloads/NurseFlow-v2.1.1-dev.apk) and [SHA-256 checksum](/workspace/shared/downloads/NurseFlow-v2.1.1-dev.sha256). The build is version code 4 for `com.aistudio.nurseflow.vrktqm`, from `c20f6eae9e5f533176d8428ef160f26e3b32d883`. Rechecked its checksum and signature against Part 2 and the original Git-ignored `debug.keystore`. The file and its data compatibility are unchanged.
