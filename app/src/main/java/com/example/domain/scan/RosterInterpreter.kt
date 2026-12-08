@@ -2,7 +2,6 @@ package com.example.domain.scan
 
 import com.example.domain.personal.*
 import java.time.LocalDate
-import java.util.Locale
 import kotlin.math.abs
 
 internal data class ScanToken(
@@ -67,26 +66,9 @@ internal fun parseHeaderDate(text: String, period: List<LocalDate>): LocalDate? 
     return period.singleOrNull { it.dayOfMonth == day && it.monthValue == month }
 }
 
-private val holidayCodes = setOf("PH", "HOL", "HOLIDAY")
-
-internal fun resolveScanCell(cell: ScanCell, shifts: List<Shift>, leave: List<LeaveCategory>): PersonalRecord? {
-    if (cell.uncertain) return null
-    val value = cell.raw.trim().uppercase(Locale.ROOT)
-    val day = cell.day.toString()
-    if (value == "OFF") return Duty(day, emptyList(), DutyKind.OFF)
-    if (value in holidayCodes) return Holiday(day, "Holiday marked on roster")
-    // Leave codes remain explicit review choices so a department's AL code can take precedence.
-    if (value.startsWith("LEAVE:")) {
-        val name = leave.firstOrNull { it.name.equals(value.substringAfter(':').trim(), ignoreCase = true) }?.name ?: return null
-        return Leave("scan:$day:$name", day, day, name, false, "")
-    }
-    if (value.isEmpty()) return null
-    val tokens = value.split('+', '/').map(String::trim)
-    val selected = tokens.map { code -> shifts.find { it.code == code } ?: return null }
-    if (selected.distinctBy { it.code }.size != selected.size) return null
-    return Duty(day, selected)
-}
-
+internal fun resolveScanCell(
+    cell: ScanCell, shifts: List<Shift>, leave: List<LeaveCategory>, aliases: Map<String, String> = emptyMap(),
+): PersonalRecord? = if (cell.uncertain) null else ShiftInterpreter(shifts, leave, aliases).record(cell.day.toString(), cell.raw)
 
 internal data class ScanImportSelection(
     val available: List<PersonalRecord>, val conflicts: Set<String>, val existing: Int,

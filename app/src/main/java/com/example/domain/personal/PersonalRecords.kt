@@ -147,6 +147,15 @@ internal data class PersonalPreferences(
     val professional: Map<String, String> = emptyMap(),
     val photoVersion: String = "",
     val rosterTemplates: List<RosterTemplate> = emptyList(),
+    val scanContrast: Boolean = true,
+    val scanStartDay: Int? = null,
+    val scanUnresolvedOnly: Boolean = false,
+    val scanAliases: Map<String, String> = emptyMap(),
+    val scanPreferredLayout: String = "",
+    val scanOrientation: String = "HORIZONTAL",
+    val scanMethod: String = "Offline",
+    val motionLevel: String = "",
+    val waveProgress: Boolean = true,
 )
 
 internal interface PersonalRepository {
@@ -156,6 +165,8 @@ internal interface PersonalRepository {
     suspend fun updateDraft(transform: (PaintDraft) -> PaintDraft)
     suspend fun commitDraft()
     suspend fun merge(records: List<PersonalRecord>): Int
+    suspend fun transfer(change: DutyTransfer)
+    suspend fun importReviewed(additions: List<PersonalRecord>, replacements: List<Pair<Duty, Duty>>): Int
 }
 
 internal data class DutyInterval(val start: LocalDateTime, val end: LocalDateTime) {
@@ -169,6 +180,10 @@ internal fun interval(date: String, start: String, end: String): DutyInterval {
     require(startTime != endTime) { "Start and end must differ." }
     return DutyInterval(day.atTime(startTime), (if (endTime < startTime) day.plusDays(1) else day).atTime(endTime))
 }
+
+internal fun List<PersonalRecord>.overtimeIn(days: List<LocalDate>): List<Overtime> =
+    if (days.isEmpty()) emptyList() else filterIsInstance<Overtime>()
+        .filter { it.date in days.first().toString()..days.last().toString() }
 
 internal fun Duty.intervals() = shifts.map { interval(date, it.start, it.end) }
 

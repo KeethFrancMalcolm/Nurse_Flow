@@ -100,22 +100,21 @@ private fun readLegacyBackup(root: JSONObject): ImportPreview {
     return ImportPreview(accepted.values.toList(), skipped)
 }
 
-internal fun readRosterCsv(text: String, shifts: List<Shift>): ImportPreview {
-    val lines = text.trimStart('\uFEFF').lineSequence().filter { it.isNotBlank() }.iterator()
-    require(lines.hasNext() && lines.next().trim().equals("date,shift", true)) { "Expected header date,shift." }
+internal fun readRosterCsv(
+    text: String, shifts: List<Shift>, categories: List<LeaveCategory> = emptyList(),
+    aliases: Map<String, String> = emptyMap(),
+): ImportPreview {
+    val table = com.example.domain.scan.readDelimitedRoster(text)
+    require(table.rows.firstOrNull()?.map { it.lowercase(Locale.ROOT) } == listOf("date", "shift")) {
+        "Expected header date,shift."
+    }
+    val parser = ShiftInterpreter(shifts, categories, aliases)
+    val records = linkedMapOf<String, PersonalRecord>()
     var skipped = 0
-    val records = linkedMapOf<String, Duty>()
-    for (line in lines) {
-        val duty = runCatching {
-            val parts = line.split(',').map { it.trim().trim('"') }
-            require(parts.size == 2)
-            val date = LocalDate.parse(parts[0]).toString()
-            val code = parts[1].uppercase(Locale.ROOT)
-            val record = if (code == "OFF") Duty(date, emptyList(), DutyKind.OFF) else
-                Duty(date, code.split('+').map { token -> shifts.first { it.code == token.trim() } })
-            record.also { it.validate() }
-        }.getOrNull()
-        if (duty == null || records.putIfAbsent(duty.key, duty) != null) skipped++
+    for (row in table.rows.drop(1)) {
+        val date = row.firstOrNull()?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        val record = if (row.size == 2 && date != null) parser.record(date.toString(), row[1]) else null
+        if (record == null || records.putIfAbsent(record.key, record) != null) skipped++
     }
     return ImportPreview(records.values.toList(), skipped)
 }
@@ -147,21 +146,18 @@ internal fun monthlyReport(records: List<PersonalRecord>, days: List<LocalDate>)
     val first = days.first().toString()
     val last = days.last().toString()
     val duties = records.filterIsInstance<Duty>()
-    val overtime = records.filterIsInstance<Overtime>()
+    val overtime = records.overtimeIn(days)
     val rows = duties.mapNotNull { duty ->
         val minutes = minutesInDays(duty.intervals(), days)
         if (minutes > 0 || duty.date in first..last) ReportRow(duty.kind.name.lowercase(), duty.date, duty.label, minutes) else null
-    } + overtime.mapNotNull { entry ->
-        val minutes = minutesInDays(listOf(interval(entry.date, entry.start, entry.end)), days)
-        if (minutes > 0) ReportRow("overtime", entry.date, entry.department, minutes) else null
-    } + records.filterIsInstance<Leave>().filter { it.firstDay <= last && it.lastDay >= first }
+    } + overtime.map { entry -> ReportRow("overtime", entry.date, entry.department, entry.minutes) } + records.filterIsInstance<Leave>().filter { it.firstDay <= last && it.lastDay >= first }
         .map { ReportRow("leave", it.firstDay, "${it.category} through ${it.lastDay}") } +
         records.filterIsInstance<Holiday>().filter { it.date in first..last }
             .map { ReportRow("public holiday", it.date, it.name) }
     return PersonalReport(
         "$first to $last", minutesInDays(duties.flatMap(Duty::intervals), days),
         duties.filter { it.date in first..last }.sumOf { it.actualMinutes ?: 0 },
-        minutesInDays(overtime.map { interval(it.date, it.start, it.end) }, days),
+        overtime.sumOf { it.minutes },
         rows.sortedBy { it.date },
     )
 }

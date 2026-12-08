@@ -14,6 +14,7 @@ import androidx.room.Upsert
 import androidx.room.withTransaction
 import com.example.domain.personal.Duty
 import com.example.domain.personal.DutyRevision
+import com.example.domain.personal.DutyTransfer
 import com.example.domain.personal.PaintDraft
 import com.example.domain.personal.PersonalPreferences
 import com.example.domain.personal.PersonalRecord
@@ -110,6 +111,37 @@ internal class RoomPersonalRepository(
         count
     }
 
+    override suspend fun transfer(change: DutyTransfer) {
+        database.withTransaction {
+            require(change.before.keys == change.after.keys)
+            val painting = draft().edits.keys
+            for ((date, expected) in change.before) {
+                check(date !in painting) { "Save or clear the painter draft for these dates first." }
+                check(dao.find(owner, "duty:$date:")?.record() == expected) { "A duty changed. Review the calendar again." }
+            }
+            for ((date, duty) in change.after) {
+                if (duty == null) dao.delete(owner, "duty:$date:") else {
+                    require(duty.date == date && duty.slot.isEmpty())
+                    duty.validate()
+                    savePayload(duty)
+                }
+            }
+        }
+    }
+
+    override suspend fun importReviewed(additions: List<PersonalRecord>, replacements: List<Pair<Duty, Duty>>): Int =
+        database.withTransaction {
+            val painting = draft().edits.keys
+            for ((previous, replacement) in replacements) {
+                require(previous.key == replacement.key && previous.slot.isEmpty())
+                check(previous.date !in painting && dao.find(owner, previous.key)?.record() == previous) {
+                    "A duty changed or has a painter draft. Review the import again."
+                }
+                write(replacement.copy(sourceId = previous.sourceId))
+            }
+            replacements.size + merge(additions.filterNot { it is Duty && it.date in painting })
+        }
+
     private suspend fun draft() = dao.find(owner, PaintDraft.KEY)?.record() as? PaintDraft ?: PaintDraft()
 
     private suspend fun write(record: PersonalRecord) {
@@ -121,6 +153,10 @@ internal class RoomPersonalRepository(
                 previous.shifts, previous.kind, previous.note, System.currentTimeMillis(), previous.actualMinutes,
             ))
         } else record
+        savePayload(value)
+    }
+
+    private suspend fun savePayload(value: PersonalRecord) {
         dao.save(PersonalRow(owner, value.key, personalJson.encodeToString<PersonalRecord>(value)))
     }
 

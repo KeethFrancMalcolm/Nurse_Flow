@@ -35,15 +35,14 @@ internal fun RecordsPage(
     var filter by rememberSaveable { mutableStateOf("Duties") }
     val first = period.first().toString()
     val last = period.last().toString()
-    val overtime = data.filterIsInstance<Overtime>()
     val leave = data.filterIsInstance<Leave>()
-    val displayedOvertime = overtime.filter { it.date in first..last }
+    val displayedOvertime = data.overtimeIn(period)
     Page(title = "Records") {
         PeriodHeader(period, onStep)
         ToneCard(MaterialTheme.colorScheme.secondaryContainer) {
             Text(stringResource(R.string.personal_period_summary), style = MaterialTheme.typography.titleLarge)
             Text("Scheduled ${report.scheduled.asHours()} · Actual recorded ${report.actual.asHours()}")
-            Text("Personal overtime ${report.overtime.asHours()}")
+            Text("Personal overtime ${report.overtime.asHours()} · logged start dates")
             TextButton(onClick = onExport) { Text(stringResource(R.string.personal_reports_and_exports)) }
         }
         ChoiceRow(listOf("Duties", "Overtime", "Leave"), filter) { filter = it }
