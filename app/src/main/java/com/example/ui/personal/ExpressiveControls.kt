@@ -3,6 +3,7 @@ package com.example.ui.personal
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -60,10 +62,11 @@ internal fun ExpressiveChoices(
                 modifier = Modifier.clip(shape).selectable(active, role = Role.RadioButton, onClick = { onSelect(option) }),
                 shape = shape, color = if (active) colors.primaryContainer else colors.surfaceContainerHigh,
                 contentColor = if (active) colors.onPrimaryContainer else colors.onSurface,
+                border = BorderStroke(1.dp, if (active) colors.primary else colors.outlineVariant),
             ) {
                 Row(Modifier.heightIn(min = 46.dp).padding(horizontal = 11.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (active) Icon(Icons.Rounded.Check, null, Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Check, null, Modifier.size(16.dp).alpha(if (active) 1f else 0f))
                     if (previewThemes) {
                         val swatch = when (option) {
                             "AMOLED" -> Color.Black

@@ -1,6 +1,7 @@
 package com.example.ui.personal
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -98,7 +99,10 @@ internal fun SmartScanPage(
     val corrections = remember { mutableStateMapOf<Int, String>() }
     val excluded = remember { mutableStateMapOf<Int, Boolean>() }
     var confirmation by remember { mutableStateOf(false) }
-    var cropMode by remember { mutableStateOf(false) }
+    var cropMode by remember { mutableStateOf(align) }
+    var showDocument by rememberSaveable { mutableStateOf(true) }
+    var rowMenu by remember { mutableStateOf(false) }
+    BackHandler(enabled = busy) { }
     var cameraPath by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun clearRows() {
@@ -127,6 +131,7 @@ internal fun SmartScanPage(
         pdf = false
         textPages = emptyMap()
         priorManual = null
+        showDocument = true
     }
 
     suspend fun load(uri: android.net.Uri) {
@@ -230,10 +235,11 @@ internal fun SmartScanPage(
         employees = listOf(scanned)
         selected = 0
         state = "Review the aligned employee row"
+        showDocument = false
         feedback()
     }
 
-    Page(title = "SmartScan", back = close) {
+    Page(title = "SmartScan", back = { if (!busy) close() }) {
         ToneCard(MaterialTheme.colorScheme.surfaceContainerHigh) {
             IconTile(Icons.Rounded.AutoAwesome, MaterialTheme.colorScheme.secondaryContainer, 56)
             Text(state, style = MaterialTheme.typography.titleMedium)
@@ -264,7 +270,10 @@ internal fun SmartScanPage(
                 }
             }
         }
-        pages.getOrNull(page)?.let { bitmap ->
+        if (pages.isNotEmpty() && row != null) TextButton(onClick = { showDocument = !showDocument }) {
+            Text(if (showDocument) "Hide source document" else "Show original and alignment")
+        }
+        if (showDocument || row == null) pages.getOrNull(page)?.let { bitmap ->
             val savedCrop = template?.takeIf { it.originalPage == page && it.rowCorners.size == 8 }
             val adjustment = adjustments[page] ?: PageAdjustment(
                 rotation = savedCrop?.rotation ?: 0, contrast = prefs.scanContrast, corners = savedCrop?.rowCorners ?: fullPage)
@@ -311,7 +320,7 @@ internal fun SmartScanPage(
                     val vertices = (0..3).map { Offset(points[2 * it] * size.width, points[2 * it + 1] * size.height) }
                     for (index in 1 until grid) {
                         val fraction = index.toFloat() / grid
-                        val across = orientation == ScanOrientation.HORIZONTAL
+                        val across = (orientation == ScanOrientation.HORIZONTAL) != (adjustment.rotation % 180 != 0)
                         val from = if (across) vertices[0] + (vertices[1] - vertices[0]) * fraction
                             else vertices[0] + (vertices[3] - vertices[0]) * fraction
                         val to = if (across) vertices[3] + (vertices[2] - vertices[3]) * fraction
@@ -439,7 +448,11 @@ internal fun SmartScanPage(
                                 output += withContext(Dispatchers.Default) { interpretRoster(tokens, chosenPeriod, index, layout) }
                             } finally { prepared.recycle() }
                         }
-                        employees = output
+                        employees = if (isStructured) output else output.map { employee ->
+                            val knownDays = employee.cells.mapTo(hashSetOf()) { it.day }
+                            employee.copy(cells = (employee.cells + chosenPeriod.filterNot { it in knownDays }
+                                .map { ScanCell(it, "", true) }).sortedBy { it.day })
+                        }
                         if (output.isNotEmpty()) feedback()
                         state = if (output.isEmpty()) "No reliable grid detected. Check the date headers and orientation, or use manual entry." else "Reviewing employee rows"
                     } catch (cancelled: CancellationException) {
@@ -451,15 +464,28 @@ internal fun SmartScanPage(
             }) { Text(if (isStructured) "Review structured roster" else "Recognize roster") }
         }
         if (employees.isNotEmpty()) {
-            Text("Choose your employee row", style = MaterialTheme.typography.titleMedium)
-            employees.forEachIndexed { i, employee ->
-                val saved = suggestedRow == i
-                FilterChip(selected == i, onClick = {
-                    selected = i; page = employee.page; corrections.clear(); excluded.clear(); replacements.clear()
-                }, label = {
-                    val label = if (pages.isEmpty()) employee.label else "Page ${employee.page + 1} · ${employee.label}"
-                    Text(if (saved) "$label · Saved row" else label)
-                })
+            Box {
+                OutlinedButton(onClick = { rowMenu = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    Text(row?.label ?: "Choose your employee row")
+                }
+                DropdownMenu(expanded = rowMenu, onDismissRequest = { rowMenu = false }) {
+                    employees.forEachIndexed { i, employee ->
+                        val label = if (pages.isEmpty()) employee.label else "Page ${employee.page + 1} · ${employee.label}"
+                        DropdownMenuItem(
+                            text = { Text(if (suggestedRow == i) "$label · Saved row" else label) },
+                            onClick = {
+                                selected = i
+                                if (employee.page in pages.indices) page = employee.page
+                                corrections.clear()
+                                excluded.clear()
+                                replacements.clear()
+                                rowMenu = false
+                                showDocument = false
+                                feedback()
+                            },
+                        )
+                    }
+                }
             }
         }
         if (row != null) {

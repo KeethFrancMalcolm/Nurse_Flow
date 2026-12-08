@@ -9,6 +9,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import com.example.domain.personal.*
 import java.time.LocalDate
@@ -22,6 +24,7 @@ internal fun RecordEditor(
     prefs: PersonalPreferences, busy: Boolean, canDelete: Boolean, close: () -> Unit,
     save: (PersonalRecord) -> Unit, delete: (String) -> Unit,
 ) {
+    val feedback = LocalHapticFeedback.current
     val duty = current as? Duty
     val overtime = current as? Overtime
     val leave = current as? Leave
@@ -177,6 +180,8 @@ internal fun RecordEditor(
                     val value = runCatching { buildRecord().also { it.validate() } }.getOrNull()
                     error = value == null
                     if (value != null) save(value)
+                    else if (prefs.haptics == "Expressive") feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                    else if (prefs.haptics == "Subtle") feedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 }) { Text(stringResource(R.string.personal_save)) }
                 if (canDelete) TextButton(onClick = { confirmingDelete = true }, enabled = !busy) { Text(stringResource(R.string.personal_delete)) }
             }

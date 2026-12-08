@@ -120,13 +120,17 @@ fun NurseFlowTheme(
     val display = if (animatePalette) key(dark, amoled) {
         val accent by animateColorAsState(scheme.primary, tween(230), label = "NurseFlow accent")
         val container by animateColorAsState(scheme.primaryContainer, tween(230), label = "NurseFlow accent surface")
+        val backdrop by animateColorAsState(scheme.background, tween(230), label = "NurseFlow background")
+        val surface by animateColorAsState(scheme.surface, tween(230), label = "NurseFlow surface")
         fun contrasted(candidate: Color, text: Color, target: Color): Color {
             val a = candidate.luminance()
             val b = text.luminance()
             return if ((maxOf(a, b) + .05f) / (minOf(a, b) + .05f) >= 4.5f) candidate else target
         }
         scheme.copy(primary = contrasted(accent, scheme.onPrimary, scheme.primary),
-            primaryContainer = contrasted(container, scheme.onPrimaryContainer, scheme.primaryContainer))
+            primaryContainer = contrasted(container, scheme.onPrimaryContainer, scheme.primaryContainer),
+            background = contrasted(backdrop, scheme.onBackground, scheme.background),
+            surface = contrasted(surface, scheme.onSurface, scheme.surface))
     } else scheme
     SideEffect {
         if (window != null) WindowCompat.getInsetsController(window, window.decorView).apply {

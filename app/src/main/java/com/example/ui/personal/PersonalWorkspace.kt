@@ -3,6 +3,13 @@ package com.example.ui.personal
 import androidx.compose.ui.res.stringResource
 import com.example.R
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -195,7 +202,12 @@ internal fun SelfManagedWorkspace(
             } else {
                 WorkspaceContent(
                     Modifier.padding(padding), id, data, prefs, repository, busy, requestCloud,
-                    updateSettings = { change -> runAction { settings.update(id, change) } },
+                    updateSettings = { change -> runAction {
+                        var level = prefs.haptics
+                        settings.update(id) { old -> change(old).also { level = it.haptics } }
+                        if (level == "Expressive") haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        else if (level == "Subtle") haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    } },
                     runAction = ::runAction,
                     persistSettings = { change -> settings.update(id, change) },
                     rememberDepartment = { department -> settings.update(id) { it.copy(department = department) } },
@@ -328,8 +340,15 @@ private fun WorkspaceContent(
                     saveTemplates = { transform -> persistSettings { it.copy(rosterTemplates = transform(it.rosterTemplates)) } },
                 )
                 "help" -> HelpPage(owner, runAction) { panel = "" }
-                else -> saveable.SaveableStateProvider(destination) {
-                    when (Destination.valueOf(destination)) {
+                else -> AnimatedContent(
+                    targetState = destination,
+                    transitionSpec = {
+                        if (prefs.motion) fadeIn(tween(170, delayMillis = 50)) togetherWith fadeOut(tween(100))
+                        else EnterTransition.None togetherWith ExitTransition.None
+                    }, label = "Workspace destination",
+                ) { tab ->
+                  saveable.SaveableStateProvider(tab) {
+                    when (Destination.valueOf(tab)) {
                         Destination.HOME -> HomePage(
                             prefs, stableData, data.any { it is PaintDraft && it.edits.isNotEmpty() },
                             onPaint = { panel = "paint" }, onOvertime = { selectedDate = today.toString(); edit("overtime") },
@@ -379,6 +398,7 @@ private fun WorkspaceContent(
                             onCloud = { feedback(); onOpenCloud() },
                         )
                     }
+                  }
                 }
             }
         }
